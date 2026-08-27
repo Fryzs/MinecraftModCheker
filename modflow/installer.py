@@ -195,11 +195,10 @@ def install_results(
             ],
         }
         temporary_receipt = transaction_dir / ".receipt.json.tmp"
-        temporary_receipt.write_text(
-            json.dumps(receipt, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        with temporary_receipt.open("rb") as stream:
+        with temporary_receipt.open("w", encoding="utf-8", newline="\n") as stream:
+            json.dump(receipt, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary_receipt, receipt_path)
         _fsync_directory(transaction_dir)

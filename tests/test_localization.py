@@ -40,6 +40,7 @@ class UkrainianLocalizationTests(unittest.TestCase):
             cwd=ROOT,
             capture_output=True,
             check=False,
+            encoding="utf-8",
             text=True,
         )
         self.assertEqual(process.returncode, 0, process.stderr)
@@ -52,6 +53,7 @@ class UkrainianLocalizationTests(unittest.TestCase):
             cwd=ROOT,
             capture_output=True,
             check=False,
+            encoding="utf-8",
             text=True,
         )
         self.assertEqual(process.returncode, 0, process.stderr)

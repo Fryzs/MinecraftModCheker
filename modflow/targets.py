@@ -48,6 +48,7 @@ _SKIP_DIRECTORIES = {
 
 _MAX_DISCOVERY_DEPTH = 6
 _MAX_DIRECTORIES_PER_ROOT = 6_000
+_GAME_DIRECTORY_FLAGS = {"--gamedir", "--game-directory", "--workdir"}
 
 
 def _normalized(path: Path) -> Path:
@@ -285,6 +286,31 @@ def _process_text(values: Iterable[str]) -> str:
     return os.path.normcase(text)
 
 
+def _canonical_process_path(value: str, cwd: str) -> str:
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        if not cwd:
+            return ""
+        candidate = Path(cwd) / candidate
+    try:
+        return _process_text([str(_normalized(candidate))])
+    except (OSError, RuntimeError):
+        return ""
+
+
+def _process_game_directories(command: list[str], cwd: str) -> Iterable[str]:
+    if cwd:
+        yield cwd
+    for index, argument in enumerate(command):
+        flag, separator, inline_value = argument.partition("=")
+        if flag.casefold() not in _GAME_DIRECTORY_FLAGS:
+            continue
+        if separator and inline_value:
+            yield inline_value
+        elif index + 1 < len(command):
+            yield command[index + 1]
+
+
 def target_runtime_state(target: ModTarget) -> RuntimeState:
     target_path = _process_text([str(_normalized(target.game_dir))])
     inaccessible_java = False
@@ -303,6 +329,11 @@ def target_runtime_state(target: ModTarget) -> RuntimeState:
             continue
         except (psutil.NoSuchProcess, OSError):
             continue
+        if any(
+            _canonical_process_path(candidate, cwd or "") == target_path
+            for candidate in _process_game_directories(command, cwd or "")
+        ):
+            return RuntimeState.RUNNING
         haystack = _process_text([*command, cwd or ""])
         if target_path and target_path in haystack:
             return RuntimeState.RUNNING

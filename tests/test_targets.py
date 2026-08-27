@@ -26,7 +26,7 @@ class TargetDiscoveryTests(unittest.TestCase):
             )
 
             self.assertEqual(len(targets), 1)
-            self.assertEqual(targets[0].mods_dir, mods)
+            self.assertEqual(targets[0].mods_dir, mods.resolve())
             self.assertEqual(targets[0].name, "Minecraft")
             self.assertEqual(targets[0].source, "standard")
 
@@ -43,7 +43,7 @@ class TargetDiscoveryTests(unittest.TestCase):
                 environ={"APPDATA": str(appdata)},
             )
 
-            self.assertEqual([target.mods_dir for target in targets], [mods])
+            self.assertEqual([target.mods_dir for target in targets], [mods.resolve()])
             self.assertEqual(targets[0].name, "New Dawn")
 
     def test_manual_folder_wins_over_automatic_duplicate(self) -> None:
@@ -106,7 +106,10 @@ class TargetDiscoveryTests(unittest.TestCase):
                 environ={"XDG_DATA_HOME": str(data_home)},
             )
 
-            self.assertEqual([target.mods_dir for target in targets], [mods, standard])
+            self.assertEqual(
+                [target.mods_dir for target in targets],
+                [mods.resolve(), standard.resolve()],
+            )
 
 
 class RuntimeDetectionTests(unittest.TestCase):

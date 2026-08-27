@@ -24,6 +24,17 @@ _SEVERITY_LABELS = {
 }
 
 
+def _configure_standard_streams() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 class UkrainianArgumentParser(argparse.ArgumentParser):
     def format_usage(self) -> str:
         return super().format_usage().replace("usage:", "використання:", 1)
@@ -107,6 +118,7 @@ def _print_human(target: ModTarget, results: list) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_standard_streams()
     args = _parser().parse_args(argv)
     targets = discover_mod_targets()
     if args.list_targets:
