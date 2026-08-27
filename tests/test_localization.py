@@ -108,6 +108,11 @@ class UkrainianLocalizationTests(unittest.TestCase):
             metainfo,
         )
         self.assertTrue((ROOT / "modflow/assets/icons/mod-flow.svg").is_file())
+        self.assertTrue(
+            (ROOT / "modflow/assets/icons/mod-flow-symbolic.svg").is_file()
+        )
+        meson = (ROOT / "meson.build").read_text(encoding="utf-8")
+        self.assertIn("local.aventine.MinecraftModChecker-symbolic.svg", meson)
         self.assertIn("<category>Utility</category>", metainfo)
         self.assertNotIn("PrismLauncher", metainfo)
 

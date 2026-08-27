@@ -10,6 +10,11 @@ GNOME пов'язує вікно з лаунчером за ідентичніс
 3. `Icon=` і назва ресурсу hicolor:
    `local.aventine.MinecraftModChecker`.
 
+Для меню програм і доку встановлюється повноколірний SVG, а для системних
+повідомлень і інших компактних поверхонь GNOME — спрощений ресурс
+`local.aventine.MinecraftModChecker-symbolic.svg`. Symbolic-версія навмисно
+зберігає лише силует куба та позначку перевірки, щоб іконка читалася у 16 px.
+
 `StartupWMClass` із тим самим значенням залишено як резервний механізм для
 X11/XWayland. Якщо Qt публікує назву виконуваного інтерпретатора, GNOME групує
 вікно як `python3` і показує іконку Python, навіть коли правильний SVG вже
@@ -41,6 +46,9 @@ gtk-launch local.aventine.MinecraftModChecker
 sha256sum \
   modflow/assets/icons/mod-flow.svg \
   "$HOME/.local/share/icons/hicolor/scalable/apps/local.aventine.MinecraftModChecker.svg"
+
+test -f \
+  "$HOME/.local/share/icons/hicolor/scalable/apps/local.aventine.MinecraftModChecker-symbolic.svg"
 ```
 
 Однакові хеші та валідний desktop-файл підтверджують реєстрацію, але не видимий

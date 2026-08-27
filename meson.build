@@ -57,6 +57,13 @@ configure_file(
   install: true,
   install_dir: join_paths(get_option('datadir'), 'icons/hicolor/scalable/apps'),
 )
+configure_file(
+  input: 'modflow/assets/icons/mod-flow-symbolic.svg',
+  output: 'local.aventine.MinecraftModChecker-symbolic.svg',
+  copy: true,
+  install: true,
+  install_dir: join_paths(get_option('datadir'), 'icons/hicolor/scalable/apps'),
+)
 
 test(
   'core',

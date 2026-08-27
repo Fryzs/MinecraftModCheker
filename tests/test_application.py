@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from modflow import APP_ID, APP_NAME  # noqa: E402
@@ -106,6 +107,38 @@ class QtApplicationTests(unittest.TestCase):
             start_sync.assert_not_called()
             window.close()
             self.app.processEvents()
+
+    def test_widget_palette_change_does_not_restart_theme_refresh(self) -> None:
+        with (
+            patch("modflow.application.discover_mod_targets", return_value=[]),
+            patch("modflow.application.has_credentials_hint", return_value=False),
+        ):
+            window = ModFlowWindow()
+
+        self.app.processEvents()
+        selection_delegate = window.selection_delegate
+        status_delegate = window.status_delegate
+
+        with patch.object(window, "_refresh_theme") as refresh_theme:
+            self.app.sendEvent(window, QEvent(QEvent.Type.PaletteChange))
+            self.app.processEvents()
+
+        refresh_theme.assert_not_called()
+        window._apply_icons()
+        self.assertIs(window.selection_delegate, selection_delegate)
+        self.assertIs(window.status_delegate, status_delegate)
+
+        with patch.object(window, "_refresh_theme") as refresh_theme:
+            self.app.sendEvent(
+                window,
+                QEvent(QEvent.Type.ApplicationPaletteChange),
+            )
+            self.app.processEvents()
+
+        refresh_theme.assert_called_once_with()
+
+        window.close()
+        self.app.processEvents()
 
     def test_packaged_entrypoint_gui_smoke_mode_exits_cleanly(self) -> None:
         environment = os.environ.copy()

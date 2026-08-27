@@ -108,6 +108,7 @@ class ModFlowWindow(QMainWindow):
         self.setWindowIcon(self.icons.brand_icon())
         self._page_animation: QPropertyAnimation | None = None
         self._theme_refresh_pending = False
+        self._theme_refresh_active = False
 
         self.preferences = AppPreferences()
         self.auto_sync_enabled = self.preferences.auto_sync_on_startup
@@ -540,9 +541,17 @@ class ModFlowWindow(QMainWindow):
         self.result_tree.itemChanged.connect(self._on_result_toggled)
         self.result_tree.itemSelectionChanged.connect(self._on_result_selection_changed)
         self.result_tree.itemDoubleClicked.connect(lambda *_args: self._show_selected_details())
-        self.selection_delegate = SelectionCheckDelegate(self.theme, self.icons, self.result_tree)
+        self.selection_delegate = SelectionCheckDelegate(
+            self.theme,
+            self.icons,
+            self.result_tree,
+        )
         self.result_tree.setItemDelegateForColumn(0, self.selection_delegate)
-        self.status_delegate = StatusPillDelegate(self.theme, self.icons, self.result_tree)
+        self.status_delegate = StatusPillDelegate(
+            self.theme,
+            self.icons,
+            self.result_tree,
+        )
         self.result_tree.setItemDelegateForColumn(1, self.status_delegate)
         header = self.result_tree.header()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -665,33 +674,44 @@ class ModFlowWindow(QMainWindow):
         for row in range(self.result_tree.topLevelItemCount()):
             self.result_tree.topLevelItem(row).setIcon(2, self.icons.icon("box", self.theme.muted))
 
-        self.selection_delegate = SelectionCheckDelegate(self.theme, self.icons, self.result_tree)
-        self.result_tree.setItemDelegateForColumn(0, self.selection_delegate)
-        self.status_delegate = StatusPillDelegate(self.theme, self.icons, self.result_tree)
-        self.result_tree.setItemDelegateForColumn(1, self.status_delegate)
+        self.selection_delegate.theme = self.theme
+        self.selection_delegate.icons = self.icons
+        self.status_delegate.theme = self.theme
+        self.status_delegate.icons = self.icons
+        self.result_tree.viewport().update()
         self._refresh_status_banner()
 
     def _refresh_theme(self) -> None:
         self._theme_refresh_pending = False
-        if not hasattr(self, "app_header"):
+        if self._theme_refresh_active or not hasattr(self, "app_header"):
             return
-        self.theme = UiTheme.from_palette(self.palette())
-        self.icons = IconSet(self.theme)
-        self._apply_icons()
-        self._apply_style()
+        next_theme = UiTheme.from_palette(self.palette())
+        if next_theme == self.theme:
+            return
+        self._theme_refresh_active = True
+        try:
+            self.theme = next_theme
+            self.icons = IconSet(self.theme)
+            self._apply_icons()
+            self._apply_style()
+        finally:
+            self._theme_refresh_active = False
 
     def event(self, event: QEvent) -> bool:
         handled = super().event(event)
+        # Applying this window's QSS emits PaletteChange. Treating that event as
+        # an external theme change creates an unbounded refresh and allocation loop.
         palette_events = {
             QEvent.Type.ApplicationPaletteChange,
-            QEvent.Type.PaletteChange,
             QEvent.Type.ThemeChange,
         }
         if (
             event.type() in palette_events
             and hasattr(self, "_theme_refresh_pending")
+            and hasattr(self, "_theme_refresh_active")
             and hasattr(self, "app_header")
             and not self._theme_refresh_pending
+            and not self._theme_refresh_active
         ):
             self._theme_refresh_pending = True
             QTimer.singleShot(0, self._refresh_theme)
