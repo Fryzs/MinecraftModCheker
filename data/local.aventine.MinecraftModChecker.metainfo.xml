@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>local.aventine.MinecraftModChecker</id>
+  <name>Mod Flow</name>
+  <summary>Discover, check, and install Minecraft mods</summary>
+  <summary xml:lang="uk">Пошук, перевірка та встановлення модів Minecraft</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <developer id="io.github.fryzs">
+    <name>Fryzs</name>
+  </developer>
+  <url type="homepage">https://github.com/Fryzs/MinecraftModCheker</url>
+  <content_rating type="oars-1.1"/>
+  <icon type="stock">local.aventine.MinecraftModChecker</icon>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <description>
+    <p>Mod Flow discovers Minecraft mod folders on Windows and Linux, validates local or authorized Google Drive JAR files, and installs them into one explicitly selected folder through a reversible transaction.</p>
+    <p xml:lang="uk">Mod Flow знаходить теки модів Minecraft у Windows і Linux, перевіряє локальні JAR або файли з авторизованої теки Google Drive та встановлює їх до явно вибраної теки з можливістю відкату.</p>
+  </description>
+  <launchable type="desktop-id">local.aventine.MinecraftModChecker.desktop</launchable>
+  <provides>
+    <binary>modflow</binary>
+  </provides>
+  <releases>
+    <release version="0.6.0" date="2026-08-27"/>
+    <release version="0.4.0" date="2026-08-27"/>
+    <release version="0.3.2" date="2026-08-26"/>
+    <release version="0.3.1" date="2026-08-26"/>
+    <release version="0.3.0" date="2026-08-26"/>
+    <release version="0.2.0" date="2026-08-26"/>
+  </releases>
+</component>

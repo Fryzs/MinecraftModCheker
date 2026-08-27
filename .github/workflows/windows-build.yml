@@ -1,0 +1,36 @@
+name: Windows portable build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build and smoke-test portable package
+        shell: pwsh
+        run: ./tools/build-windows.ps1
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModFlow-Windows-x64
+          path: |
+            artifacts/ModFlow-*-Windows-x64.zip
+            artifacts/ModFlow-*-Windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Mod Flow
+Comment=Discover, check, and install Minecraft mods
+Comment[uk]=Пошук, перевірка та встановлення модів Minecraft
+Exec=modflow
+Icon=local.aventine.MinecraftModChecker
+Terminal=false
+Type=Application
+Categories=Utility;
+Keywords=Minecraft;mods;JAR;Google Drive;
+Keywords[uk]=Minecraft;моди;JAR;Google Drive;
+StartupNotify=true
+StartupWMClass=local.aventine.MinecraftModChecker

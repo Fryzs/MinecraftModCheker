@@ -361,3 +361,15 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+build/
+dist/
+*.egg-info/
+
+# Independent local Sites workspace and its content generators
+/site/
+/tools/generate_site_catalog.py
+/tools/generate_site_insights.py

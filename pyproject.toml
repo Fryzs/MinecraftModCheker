@@ -1,0 +1,19 @@
+[build-system]
+requires = ["meson-python>=0.18"]
+build-backend = "mesonpy"
+
+[project]
+name = "aventine-mod-flow"
+version = "0.6.0"
+description = "Cross-platform Qt Minecraft mod checker"
+requires-python = ">=3.11"
+dependencies = [
+  "cryptography>=41",
+  "keyring>=25",
+  "platformdirs>=4",
+  "psutil>=6",
+  "PySide6>=6.8,<7",
+]
+
+[project.scripts]
+modflow = "modflow.__main__:main"
