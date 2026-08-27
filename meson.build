@@ -1,6 +1,6 @@
 project(
   'mod-flow',
-  version: '0.6.0',
+  version: '0.6.1',
   meson_version: '>=1.3.0',
 )
 

@@ -2,18 +2,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from modflow.drive import (
+    APP_ID,
     DriveError,
+    DriveCredentialsMissing,
     DriveFile,
     GoogleDriveClient,
+    LEGACY_KEYRING_USERNAME,
     ServiceAccount,
+    WINDOWS_KEYRING_CHUNK_BYTES,
+    WINDOWS_KEYRING_MANIFEST_SERVICE,
+    WINDOWS_KEYRING_MANIFEST_USERNAME,
+    load_service_account,
+    store_service_account,
 )
 
 
@@ -73,6 +84,93 @@ class ServiceAccountTests(unittest.TestCase):
     def test_rejects_non_rsa_private_key(self) -> None:
         with self.assertRaisesRegex(DriveError, "RSA"):
             ServiceAccount.from_json(service_account_json(use_ec_key=True))
+
+
+class FakeWindowsKeyring:
+    def __init__(self) -> None:
+        self.entries: dict[tuple[str, str], str] = {}
+        self.writes: list[tuple[str, str, str]] = []
+
+    def as_module(self) -> types.ModuleType:
+        module = types.ModuleType("keyring")
+        module.get_password = self.get_password  # type: ignore[attr-defined]
+        module.set_password = self.set_password  # type: ignore[attr-defined]
+        module.delete_password = self.delete_password  # type: ignore[attr-defined]
+        return module
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.entries.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        if len(password.encode("utf-16-le")) > 2560:
+            raise OSError(1783, "The stub received bad data")
+        self.entries[(service, username)] = password
+        self.writes.append((service, username, password))
+
+    def delete_password(self, service: str, username: str) -> None:
+        key = (service, username)
+        if key not in self.entries:
+            raise KeyError(key)
+        del self.entries[key]
+
+
+class WindowsCredentialStorageTests(unittest.TestCase):
+    def test_large_service_account_round_trips_in_bounded_chunks(self) -> None:
+        source = service_account_json()
+        serialized = ServiceAccount.from_json(source).to_json()
+        self.assertGreater(len(serialized.encode("utf-16-le")), 2560)
+        fake = FakeWindowsKeyring()
+        fake.entries[(APP_ID, LEGACY_KEYRING_USERNAME)] = serialized
+
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "drive-connected"
+            with (
+                patch.dict(sys.modules, {"keyring": fake.as_module()}),
+                patch("modflow.drive.os.name", "nt"),
+                patch("modflow.drive.credentials_marker_path", return_value=marker),
+            ):
+                legacy = load_service_account()
+                stored = store_service_account(source)
+                loaded = load_service_account()
+
+        self.assertEqual(legacy, stored)
+        self.assertEqual(stored, loaded)
+        self.assertNotIn((APP_ID, LEGACY_KEYRING_USERNAME), fake.entries)
+        self.assertIn(
+            (WINDOWS_KEYRING_MANIFEST_SERVICE, WINDOWS_KEYRING_MANIFEST_USERNAME),
+            fake.entries,
+        )
+        chunk_writes = [
+            password
+            for service, _username, password in fake.writes
+            if service.startswith(WINDOWS_KEYRING_MANIFEST_SERVICE + ".")
+        ]
+        self.assertGreaterEqual(len(chunk_writes), 2)
+        self.assertTrue(
+            all(
+                len(password.encode("utf-16-le")) <= WINDOWS_KEYRING_CHUNK_BYTES
+                for password in chunk_writes
+            )
+        )
+
+    def test_missing_windows_chunk_is_reported_as_damaged_credentials(self) -> None:
+        fake = FakeWindowsKeyring()
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "drive-connected"
+            with (
+                patch.dict(sys.modules, {"keyring": fake.as_module()}),
+                patch("modflow.drive.os.name", "nt"),
+                patch("modflow.drive.credentials_marker_path", return_value=marker),
+            ):
+                store_service_account(service_account_json())
+                chunk_key = next(
+                    key
+                    for key in fake.entries
+                    if key[0].startswith(WINDOWS_KEYRING_MANIFEST_SERVICE + ".")
+                )
+                del fake.entries[chunk_key]
+                with self.assertRaisesRegex(DriveCredentialsMissing, "неповний"):
+                    load_service_account()
 
 
 class DriveDownloadTests(unittest.TestCase):

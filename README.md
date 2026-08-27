@@ -53,7 +53,9 @@ ID теки-джерела `1RnswiA8_a2gawsEiDqvflwwLqhc1JcDH` налаштов�
 
 Після перевірки зберігаються лише `client_email` та приватний ключ RSA:
 
-- у Windows: через механізм Windows Credential Manager бібліотеки `keyring`;
+- у Windows: через кілька обмежених за розміром зашифрованих записів Windows
+  Credential Manager бібліотеки `keyring`; поділ потрібен через системний ліміт
+  на розмір однієї credential-запису;
 - у Linux: через механізм Secret Service/KWallet бібліотеки `keyring`, із
   `secret-tool` як резервним варіантом для GNOME Keyring.
 

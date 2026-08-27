@@ -29,6 +29,12 @@ DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 APP_ID = "local.aventine.MinecraftModChecker"
 MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024
 MAX_SYNC_SIZE = 8 * 1024 * 1024 * 1024
+LEGACY_KEYRING_USERNAME = "google-service-account"
+WINDOWS_KEYRING_MANIFEST_SERVICE = f"{APP_ID}.drive-credentials"
+WINDOWS_KEYRING_MANIFEST_USERNAME = "manifest"
+WINDOWS_KEYRING_CHUNK_USERNAME = "data"
+WINDOWS_KEYRING_CHUNK_BYTES = 1800
+WINDOWS_KEYRING_MAX_CHUNKS = 16
 
 
 class DriveError(RuntimeError):
@@ -92,6 +98,52 @@ class DriveDownloadResult:
     ignored_non_jars: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class _WindowsCredentialManifest:
+    generation: str
+    chunks: int
+    sha256: str
+
+    @classmethod
+    def from_json(cls, text: str) -> "_WindowsCredentialManifest":
+        try:
+            document = json.loads(text)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise DriveCredentialsMissing(
+                "Збережений ключ Google Drive пошкоджено. Підключіть його повторно."
+            ) from error
+        if not isinstance(document, dict) or document.get("version") != 1:
+            raise DriveCredentialsMissing(
+                "Збережений ключ Google Drive має невідомий формат. Підключіть його повторно."
+            )
+        generation = str(document.get("generation", ""))
+        sha256 = str(document.get("sha256", ""))
+        chunks = document.get("chunks")
+        if (
+            not re.fullmatch(r"[0-9a-f]{16}", generation)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha256)
+            or not isinstance(chunks, int)
+            or isinstance(chunks, bool)
+            or not 1 <= chunks <= WINDOWS_KEYRING_MAX_CHUNKS
+            or not sha256.startswith(generation)
+        ):
+            raise DriveCredentialsMissing(
+                "Збережений ключ Google Drive пошкоджено. Підключіть його повторно."
+            )
+        return cls(generation=generation, chunks=chunks, sha256=sha256)
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "version": 1,
+                "generation": self.generation,
+                "chunks": self.chunks,
+                "sha256": self.sha256,
+            },
+            separators=(",", ":"),
+        )
+
+
 def _base64url(payload: bytes) -> str:
     return base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
 
@@ -116,6 +168,115 @@ def _md5_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _windows_credential_chunks(value: str) -> tuple[str, ...]:
+    """Split text below WinVault's byte limit without cutting Unicode characters."""
+    chunks: list[str] = []
+    current: list[str] = []
+    current_bytes = 0
+    for character in value:
+        character_bytes = len(character.encode("utf-16-le"))
+        if current and current_bytes + character_bytes > WINDOWS_KEYRING_CHUNK_BYTES:
+            chunks.append("".join(current))
+            current = []
+            current_bytes = 0
+        current.append(character)
+        current_bytes += character_bytes
+    if current:
+        chunks.append("".join(current))
+    if not chunks or len(chunks) > WINDOWS_KEYRING_MAX_CHUNKS:
+        raise DriveError("Ключ Google Drive завеликий для Windows Credential Manager.")
+    return tuple(chunks)
+
+
+def _windows_chunk_service(generation: str, index: int) -> str:
+    return f"{WINDOWS_KEYRING_MANIFEST_SERVICE}.{generation}.{index:02d}"
+
+
+def _delete_keyring_entry(keyring_module: object, service: str, username: str) -> None:
+    try:
+        keyring_module.delete_password(service, username)  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+def _read_windows_keyring_payload(
+    keyring_module: object,
+    manifest_text: str,
+) -> str:
+    manifest = _WindowsCredentialManifest.from_json(manifest_text)
+    parts: list[str] = []
+    for index in range(manifest.chunks):
+        part = keyring_module.get_password(  # type: ignore[attr-defined]
+            _windows_chunk_service(manifest.generation, index),
+            WINDOWS_KEYRING_CHUNK_USERNAME,
+        )
+        if part is None:
+            raise DriveCredentialsMissing(
+                "Збережений ключ Google Drive неповний. Підключіть його повторно."
+            )
+        parts.append(part)
+    serialized = "".join(parts)
+    if hashlib.sha256(serialized.encode("utf-8")).hexdigest() != manifest.sha256:
+        raise DriveCredentialsMissing(
+            "Збережений ключ Google Drive пошкоджено. Підключіть його повторно."
+        )
+    return serialized
+
+
+def _store_windows_keyring_payload(keyring_module: object, serialized: str) -> None:
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    chunks = _windows_credential_chunks(serialized)
+    manifest = _WindowsCredentialManifest(
+        generation=digest[:16],
+        chunks=len(chunks),
+        sha256=digest,
+    )
+    previous_text = keyring_module.get_password(  # type: ignore[attr-defined]
+        WINDOWS_KEYRING_MANIFEST_SERVICE,
+        WINDOWS_KEYRING_MANIFEST_USERNAME,
+    )
+    previous: _WindowsCredentialManifest | None = None
+    if previous_text:
+        try:
+            previous = _WindowsCredentialManifest.from_json(previous_text)
+        except DriveCredentialsMissing:
+            pass
+
+    written_services: list[str] = []
+    try:
+        for index, chunk in enumerate(chunks):
+            service = _windows_chunk_service(manifest.generation, index)
+            keyring_module.set_password(  # type: ignore[attr-defined]
+                service,
+                WINDOWS_KEYRING_CHUNK_USERNAME,
+                chunk,
+            )
+            written_services.append(service)
+        keyring_module.set_password(  # type: ignore[attr-defined]
+            WINDOWS_KEYRING_MANIFEST_SERVICE,
+            WINDOWS_KEYRING_MANIFEST_USERNAME,
+            manifest.to_json(),
+        )
+    except Exception:
+        if previous is None or previous.generation != manifest.generation:
+            for service in written_services:
+                _delete_keyring_entry(
+                    keyring_module,
+                    service,
+                    WINDOWS_KEYRING_CHUNK_USERNAME,
+                )
+        raise
+
+    if previous is not None and previous.generation != manifest.generation:
+        for index in range(previous.chunks):
+            _delete_keyring_entry(
+                keyring_module,
+                _windows_chunk_service(previous.generation, index),
+                WINDOWS_KEYRING_CHUNK_USERNAME,
+            )
+    _delete_keyring_entry(keyring_module, APP_ID, LEGACY_KEYRING_USERNAME)
+
+
 def credentials_marker_path() -> Path:
     return user_config_path("modflow", appauthor=None) / "drive-connected"
 
@@ -138,13 +299,24 @@ def load_service_account() -> ServiceAccount:
     try:
         import keyring
 
-        stored = keyring.get_password(APP_ID, "google-service-account")
+        if os.name == "nt":
+            manifest = keyring.get_password(
+                WINDOWS_KEYRING_MANIFEST_SERVICE,
+                WINDOWS_KEYRING_MANIFEST_USERNAME,
+            )
+            if manifest:
+                return ServiceAccount.from_json(
+                    _read_windows_keyring_payload(keyring, manifest)
+                )
+        stored = keyring.get_password(APP_ID, LEGACY_KEYRING_USERNAME)
         if stored:
             return ServiceAccount.from_json(stored)
+    except DriveCredentialsMissing:
+        raise
     except Exception as error:
         keyring_error = str(error)
 
-    if shutil.which("secret-tool") is not None:
+    if os.name != "nt" and shutil.which("secret-tool") is not None:
         try:
             completed = subprocess.run(
                 [
@@ -181,12 +353,15 @@ def store_service_account(text: str) -> ServiceAccount:
     try:
         import keyring
 
-        keyring.set_password(APP_ID, "google-service-account", serialized)
+        if os.name == "nt":
+            _store_windows_keyring_payload(keyring, serialized)
+        else:
+            keyring.set_password(APP_ID, LEGACY_KEYRING_USERNAME, serialized)
         stored = True
     except Exception as error:
         keyring_error = str(error)
 
-    if not stored and shutil.which("secret-tool") is not None:
+    if not stored and os.name != "nt" and shutil.which("secret-tool") is not None:
         try:
             completed = subprocess.run(
                 [

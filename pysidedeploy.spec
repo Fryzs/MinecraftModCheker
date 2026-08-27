@@ -33,8 +33,8 @@ extra_args = --quiet
     --company-name=Fryzs
     --product-name=Mod Flow
     --file-description=Minecraft mod synchronization and validation
-    --file-version=0.6.0.0
-    --product-version=0.6.0
+    --file-version=0.6.1.0
+    --product-version=0.6.1
 
 [buildozer]
 mode = debug
