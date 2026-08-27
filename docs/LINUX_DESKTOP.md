@@ -1,20 +1,21 @@
-# Linux desktop identity
+# Ідентичність програми у Linux
 
-GNOME связывает окно с launcher по идентичности, а не по изображению внутри
-окна. Для Mod Flow должны совпадать три значения:
+GNOME пов'язує вікно з лаунчером за ідентичністю, а не за зображенням усередині
+вікна. Для Mod Flow мають збігатися три значення:
 
 1. Qt `QApplication.desktopFileName()`:
    `local.aventine.MinecraftModChecker`.
-2. Имя desktop-файла:
+2. Назва desktop-файлу:
    `local.aventine.MinecraftModChecker.desktop`.
-3. `Icon=` и имя hicolor-ресурса:
+3. `Icon=` і назва ресурсу hicolor:
    `local.aventine.MinecraftModChecker`.
 
-`StartupWMClass` с тем же значением оставлен как fallback для X11/XWayland.
-Если Qt публикует имя исполняемого интерпретатора, GNOME группирует окно как
-`python3` и показывает иконку Python, даже когда правильный SVG установлен.
+`StartupWMClass` із тим самим значенням залишено як резервний механізм для
+X11/XWayland. Якщо Qt публікує назву виконуваного інтерпретатора, GNOME групує
+вікно як `python3` і показує іконку Python, навіть коли правильний SVG вже
+встановлено.
 
-## Установка
+## Встановлення
 
 ```bash
 meson setup build --prefix="$HOME/.local" --reconfigure
@@ -28,13 +29,13 @@ update-desktop-database "$HOME/.local/share/applications"
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor"
 ```
 
-Полностью закрыть старый процесс и запустить зарегистрированное приложение:
+Повністю закрийте попередній процес і запустіть зареєстровану програму:
 
 ```bash
 gtk-launch local.aventine.MinecraftModChecker
 ```
 
-Проверка исходного и установленного icon asset:
+Перевірка вихідного та встановленого ресурсу іконки:
 
 ```bash
 sha256sum \
@@ -42,6 +43,6 @@ sha256sum \
   "$HOME/.local/share/icons/hicolor/scalable/apps/local.aventine.MinecraftModChecker.svg"
 ```
 
-Совпадающие хэши и валидный desktop-файл подтверждают регистрацию, но не видимый
-результат GNOME Shell. Финальный gate — новый процесс после полного закрытия
-старого окна и визуальная проверка dock grouping.
+Однакові хеші та валідний desktop-файл підтверджують реєстрацію, але не видимий
+результат у GNOME Shell. Остаточний критерій приймання: новий процес після
+повного закриття попереднього вікна та візуальна перевірка групування в доку.

@@ -16,6 +16,10 @@ RUNTIME_PATHS = (
     ROOT / "data/local.aventine.MinecraftModChecker.desktop",
     ROOT / "data/local.aventine.MinecraftModChecker.metainfo.xml",
 )
+DOCUMENTATION_PATHS = (
+    ROOT / "README.md",
+    *sorted((ROOT / "docs").glob("*.md")),
+)
 RUSSIAN_UI_MARKERS = re.compile(
     r"\b(?:уже|выбрать|выберите|выбран|проверка|проверено|установка|"
     r"установлено|сохранено|получено|файлов|ошибка|закрыть|открыть|"
@@ -74,6 +78,13 @@ class UkrainianLocalizationTests(unittest.TestCase):
                 self.assertNotRegex(text, r"[ЫыЭэЪъЁё]")
                 self.assertNotIn('xml:lang="ru"', text)
                 self.assertNotIn("Comment[ru]", text)
+
+    def test_project_documentation_does_not_contain_known_russian_markers(self) -> None:
+        for path in DOCUMENTATION_PATHS:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(path=path.relative_to(ROOT)):
+                self.assertIsNone(RUSSIAN_UI_MARKERS.search(text))
+                self.assertNotRegex(text, r"[ЫыЭэЪъЁё]")
 
     def test_desktop_metadata_has_ukrainian_entries(self) -> None:
         desktop = (ROOT / "data/local.aventine.MinecraftModChecker.desktop").read_text(

@@ -1,118 +1,120 @@
-# Windows x64 deployment runbook для AI-агента
+# Посібник розгортання Windows x64 для ШІ-агента
 
-## Цель
+## Мета
 
-Получить проверенный unsigned portable-архив Mod Flow для Windows x64:
+Отримати перевірений непідписаний переносний архів Mod Flow для Windows x64:
 
 - `artifacts/ModFlow-<version>-Windows-x64.zip`;
 - `artifacts/ModFlow-<version>-Windows-x64.zip.sha256`.
 
-Этот документ предназначен для AI-агента, работающего в Windows PowerShell или
-на GitHub Actions runner. Он не разрешает commit, push, tag, release или загрузку
-артефакта во внешнее хранилище без отдельного подтверждения пользователя.
+Цей документ призначено для ШІ-агента, який працює у Windows PowerShell або
+в середовищі GitHub Actions. Він не дозволяє створення коміту, надсилання змін,
+тега чи релізу, а також завантаження артефакту до зовнішнього сховища без
+окремого підтвердження користувача.
 
-## Обязательное окружение
+## Обов'язкове середовище
 
-- Windows 10/11 x64 или GitHub `windows-latest`;
-- Python 3.12 x64 в `PATH`;
+- Windows 10/11 x64 або GitHub `windows-latest`;
+- Python 3.12 x64 у `PATH`;
 - Visual Studio 2022 Build Tools;
-- workload `Desktop development with C++` или компонент
+- робочий набір `Desktop development with C++` або компонент
   `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`;
-- доступ к PyPI для первой установки зависимостей.
+- доступ до PyPI для першого встановлення залежностей.
 
-Windows-сборку нельзя объявлять готовой по результатам Linux `compileall` или
-Linux `.bin`. Итоговый `ModFlow.exe` должен быть создан и запущен на Windows.
+Windows-збірку не можна оголошувати готовою за результатами Linux `compileall`
+або Linux `.bin`. Підсумковий `ModFlow.exe` має бути створено й запущено у
+Windows.
 
-## Запреты
+## Заборони
 
-AI-агент не должен:
+ШІ-агент не повинен:
 
-- добавлять Service Account JSON, private key или credential store export в ZIP;
-- отключать unit-тесты или smoke-тесты ради зелёной сборки;
-- заменять `standalone` на `onefile` без проверки startup, ресурсов и keyring;
-- называть unsigned EXE подписанным или скрывать предупреждение SmartScreen;
-- публиковать release/tag без явного разрешения;
-- менять версию только в одном файле: `pyproject.toml` и deployment metadata
-  проверяются тестом на согласованность.
+- додавати Service Account JSON, приватний ключ або експорт сховища облікових
+  даних до ZIP;
+- вимикати модульні тести чи перевірки запуску заради зеленої збірки;
+- замінювати `standalone` на `onefile` без перевірки запуску, ресурсів і
+  `keyring`;
+- називати непідписаний EXE підписаним або приховувати попередження SmartScreen;
+- публікувати реліз чи тег без явного дозволу;
+- змінювати версію лише в одному файлі: `pyproject.toml` і метадані розгортання
+  перевіряються тестом на узгодженість.
 
-## Локальная сборка
+## Локальна збірка
 
-Открыть PowerShell в корне чистого checkout:
+Відкрийте PowerShell у корені чистої робочої копії:
 
 ```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-py -3.12 -m venv .venv-build
-.\.venv-build\Scripts\Activate.ps1
+Set-ExecutionPolicy -Scope Process Bypass
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-.\tools\build-windows.ps1
+.\scripts\build-windows.ps1 -Clean -Install
 ```
 
-Скрипт самостоятельно выполняет следующие gate’ы:
+Скрипт самостійно виконує такі обов'язкові перевірки:
 
-1. Устанавливает проект, Nuitka, `ordered-set` и `zstandard`.
-2. Запускает весь `unittest` suite с Qt offscreen backend.
-3. Находит MSVC x64 через `vswhere.exe` и активирует DevShell.
-4. Вызывает `pyside6-deploy -c pysidedeploy.spec -f`.
-5. Запускает упакованный `ModFlow.exe --help`.
-6. Запускает упакованный GUI с `MODFLOW_GUI_SMOKE_TEST=1`.
-7. Проверяет SVG, Geist и тексты лицензий внутри standalone-каталога.
-8. Создаёт ZIP, `BUILD-INFO.txt` и SHA-256.
+1. Встановлює проєкт, Nuitka, `ordered-set` і `zstandard`.
+2. Запускає повний набір `unittest` із позаекранним бекендом Qt.
+3. Знаходить MSVC x64 через `vswhere.exe` і активує DevShell.
+4. Викликає `pyside6-deploy -c pysidedeploy.spec -f`.
+5. Запускає упакований `ModFlow.exe --help`.
+6. Запускає упакований GUI з `MODFLOW_GUI_SMOKE_TEST=1`.
+7. Перевіряє SVG, Geist і тексти ліцензій усередині автономного каталогу.
+8. Створює ZIP, `BUILD-INFO.txt` і SHA-256.
 
-Параметры `-SkipInstall` и `-SkipTests` допустимы только для локальной диагностики.
-Они не допускаются для артефакта, который будет передан пользователю.
+Параметри `-SkipInstall` і `-SkipTests` дозволено використовувати лише для
+локальної діагностики. Вони не допускаються для артефакту, який буде передано
+користувачеві.
 
-## Проверка результата
+## Перевірка результату
 
 ```powershell
-$zip = Get-ChildItem .\artifacts\ModFlow-*-Windows-x64.zip |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -First 1
-
-if (-not $zip) { throw "Windows ZIP was not produced" }
-Get-Content "$($zip.FullName).sha256"
-Get-FileHash $zip.FullName -Algorithm SHA256
+Get-ChildItem .\artifacts
+Get-FileHash .\artifacts\ModFlow-*-Windows-x64.zip -Algorithm SHA256
+Expand-Archive .\artifacts\ModFlow-*-Windows-x64.zip -DestinationPath .\artifacts\inspection
+Get-ChildItem .\artifacts\inspection -Recurse
 ```
 
-Хэш из `Get-FileHash` должен совпасть с `.sha256`. В ZIP должны находиться
-`ModFlow.exe`, Qt DLL/plugins, `modflow/assets/` и `BUILD-INFO.txt`.
+Хеш із `Get-FileHash` має збігатися з `.sha256`. ZIP повинен містити
+`ModFlow.exe`, DLL/плагіни Qt, `modflow/assets/` і `BUILD-INFO.txt`.
 
 ## GitHub Actions
 
-Workflow находится в `.github/workflows/windows-build.yml` и запускается:
+Робочий процес міститься в `.github/workflows/windows-build.yml` і запускається:
 
-- вручную через `workflow_dispatch`, когда файл присутствует в default branch;
-- при push тега `v*`.
+- вручну через `workflow_dispatch`, коли файл є в гілці за замовчуванням;
+- після надсилання тега `v*` до репозиторію.
 
-AI-агент сначала проверяет разрешение пользователя на внешние изменения. После
-разрешения он запускает workflow, ждёт завершения job `build-windows-x64`,
-проверяет, что upload step не пропущен, и скачивает artifact
-`ModFlow-Windows-x64`. Зелёный unit-test workflow без uploaded ZIP не считается
-Windows-релизом.
+ШІ-агент спочатку перевіряє дозвіл користувача на зовнішні зміни. Після
+отримання дозволу він запускає робочий процес, чекає завершення завдання
+`build-windows-x64`, перевіряє, що крок завантаження не пропущено, і завантажує
+артефакт `ModFlow-Windows-x64`. Зелений робочий процес модульних тестів без
+завантаженого ZIP не вважається Windows-релізом.
 
-## Диагностика
+## Діагностика
 
-| Ошибка | Действие |
+| Помилка | Дія |
 | --- | --- |
-| `vswhere.exe was not found` | Установить Visual Studio 2022 Build Tools |
-| `MSVC x64 build tools were not found` | Добавить C++ x64 component |
-| `pyside6-deploy.exe was not installed` | Проверить активный venv и `python -m pip show PySide6` |
-| EXE не стартует | Не упаковывать ZIP; сохранить traceback/build log |
-| Не найден `modflow/assets` | Проверить `--include-data-dir` в spec |
-| CLI smoke не выводит help | Сохранить console mode `attach`, проверить stdout |
-| SmartScreen предупреждает | Сообщить, что сборка unsigned; не обходить policy |
+| `vswhere.exe was not found` | Встановити Visual Studio 2022 Build Tools |
+| `MSVC x64 build tools were not found` | Додати компонент C++ x64 |
+| `pyside6-deploy.exe was not installed` | Перевірити активний venv і `python -m pip show PySide6` |
+| EXE не запускається | Не пакувати ZIP; зберегти трасування помилки та журнал збірки |
+| Не знайдено `modflow/assets` | Перевірити `--include-data-dir` у файлі специфікації |
+| Перевірка запуску CLI не виводить довідку | Зберегти режим консолі `attach`, перевірити stdout |
+| SmartScreen попереджає | Повідомити, що збірка непідписана; не обходити політику |
 
-## Формат итогового отчёта
+## Формат підсумкового звіту
 
-AI-агент сообщает только проверенные факты:
+ШІ-агент повідомляє лише перевірені факти:
 
 ```text
-Version: <version>
-Runner: <Windows version / GitHub runner image>
-Tests: <passed count>
-Packaged CLI smoke: PASS/FAIL
-Packaged GUI smoke: PASS/FAIL
-Artifact: <exact filename>
-SHA-256: <hash>
-Code signing: unsigned/signed with verified subject
-Remaining boundary: <manual Windows launch, SmartScreen, signing, or none>
+Версія: <версія>
+Середовище: <версія Windows / образ середовища GitHub>
+Тести: <кількість пройдених тестів>
+Перевірка запуску упакованого CLI: PASS/FAIL
+Перевірка запуску упакованого GUI: PASS/FAIL
+Артефакт: <точна назва файлу>
+SHA-256: <контрольна сума>
+Підписування коду: <непідписаний / підписаний із перевіреним суб'єктом>
+Неперевірена межа: <ручний запуск у Windows, SmartScreen, підписування або відсутня>
 ```
