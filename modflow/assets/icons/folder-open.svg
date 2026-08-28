@@ -1,13 +1,7 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <defs><linearGradient id="back" x1="3" y1="4" x2="19" y2="18" gradientUnits="userSpaceOnUse"><stop stop-color="#FFE48C"/><stop offset="1" stop-color="#E99A2F"/></linearGradient><linearGradient id="front" x1="5" y1="10" x2="20" y2="21" gradientUnits="userSpaceOnUse"><stop stop-color="#FFF0A8"/><stop offset=".45" stop-color="#FFC95B"/><stop offset="1" stop-color="#E88929"/></linearGradient></defs>
+  <path d="M2.5 6.2A2.2 2.2 0 0 1 4.7 4h4l2.1 2.3h7.5a2.2 2.2 0 0 1 2.2 2.2v9.7A2.8 2.8 0 0 1 17.7 21H5.3a2.8 2.8 0 0 1-2.8-2.8v-12Z" fill="#3F290B" opacity=".35" transform="translate(0 .8)"/>
+  <path d="M2.5 5.4a2.2 2.2 0 0 1 2.2-2.2h4l2.1 2.3h7.5a2.2 2.2 0 0 1 2.2 2.2v9.7a2.8 2.8 0 0 1-2.8 2.8H5.3a2.8 2.8 0 0 1-2.8-2.8v-12Z" fill="url(#back)" stroke="#FFF0B0" stroke-width=".65"/>
+  <path d="M5.7 10.2h15.5a1.7 1.7 0 0 1 1.6 2.2l-2 6.4a2 2 0 0 1-1.9 1.4H3.8l2-8.7a1.8 1.8 0 0 1 1.7-1.3Z" fill="url(#front)" stroke="#FFF3B8" stroke-width=".7"/>
+  <path d="M7.3 11.4h13.4" stroke="#FFFFFF" stroke-width=".8" stroke-linecap="round" opacity=".55"/>
 </svg>

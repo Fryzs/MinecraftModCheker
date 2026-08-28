@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QColor,
     QDesktopServices,
     QFontDatabase,
     QIcon,
@@ -28,10 +30,10 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
@@ -49,6 +51,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from PySide6.QtMultimedia import QSoundEffect
 
 from . import APP_ID, APP_NAME, ORGANIZATION_NAME
 from .dialogs import show_scan_result_details
@@ -79,17 +82,40 @@ from .presentation import (
     status_banner,
 )
 from .scanner import scan_many
-from .tasks import BackgroundTask, ProgressCallback, TaskOperation
+from .tasks import BackgroundTask, CancellationToken, ProgressCallback, TaskOperation
 from .targets import count_installed_mods, discover_mod_targets, target_runtime_state
 from .ui import (
     FONT_ROOT,
+    GRID,
     ICON_ROOT,
+    SOUND_ROOT,
     STATUS_ROLE,
     IconSet,
+    InstanceComboBox,
+    InstancePreviewDelegate,
     SelectionCheckDelegate,
     StatusPillDelegate,
+    TARGET_SUBTITLE_ROLE,
     UiTheme,
 )
+
+
+def _format_bytes(value: float) -> str:
+    amount = max(float(value), 0.0)
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if amount < 1024 or unit == "ГБ":
+            precision = 0 if unit in {"Б", "КБ"} else 1
+            return f"{amount:.{precision}f} {unit}"
+        amount /= 1024
+    return f"{amount:.1f} ГБ"
+
+
+def _format_eta(seconds: float) -> str:
+    seconds = max(int(seconds), 0)
+    if seconds < 60:
+        return f"~{seconds} с"
+    minutes, remainder = divmod(seconds, 60)
+    return f"~{minutes} хв {remainder:02d} с"
 
 
 class ModFlowWindow(QMainWindow):
@@ -107,13 +133,18 @@ class ModFlowWindow(QMainWindow):
         self.icons = IconSet(self.theme)
         self.setWindowIcon(self.icons.brand_icon())
         self._page_animation: QPropertyAnimation | None = None
+        self._drive_state_animation: QPropertyAnimation | None = None
+        self._cta_shadow_animation: QPropertyAnimation | None = None
+        self._progress_animation: QPropertyAnimation | None = None
+        self._drive_visual_state = ""
+        self._sound_effects: dict[str, QSoundEffect] = {}
         self._theme_refresh_pending = False
         self._theme_refresh_active = False
 
         self.preferences = AppPreferences()
-        self.auto_sync_enabled = self.preferences.auto_sync_on_startup
         self.thread_pool = QThreadPool.globalInstance()
         self.workers: set[BackgroundTask] = set()
+        self.active_worker: BackgroundTask | None = None
         self.targets: list[ModTarget] = []
         self.current_target: ModTarget | None = None
         self.results: list[ScanResult] = []
@@ -127,6 +158,10 @@ class ModFlowWindow(QMainWindow):
         self.view_state = ViewState.IDLE
         self.error_primary_action: Callable[[], None] | None = None
         self.error_secondary_action: Callable[[], None] | None = None
+        self._progress_phase = ""
+        self._progress_sample_time = 0.0
+        self._progress_sample_value = 0
+        self._progress_bytes_per_second = 0.0
 
         self._build_toolbar()
         self._build_content()
@@ -134,9 +169,6 @@ class ModFlowWindow(QMainWindow):
         self._apply_style()
         self._refresh_targets(initial=True)
         self._refresh_status_banner()
-
-        if self.auto_sync_enabled and has_credentials_hint():
-            QTimer.singleShot(700, self._auto_sync_on_startup)
 
         self.runtime_timer = QTimer(self)
         self.runtime_timer.setInterval(3_000)
@@ -192,22 +224,32 @@ class ModFlowWindow(QMainWindow):
         self.refresh_action.setToolTip("Повторити автоматичний пошук тек mods")
         self.refresh_action.triggered.connect(self._refresh_targets)
 
+        self.sound_action = QAction(
+            self.icons.icon("volume-2"),
+            "Звуки інтерфейсу",
+            self,
+        )
+        self.sound_action.setToolTip("Увімкнути або вимкнути звуки інтерфейсу")
+        self.sound_action.setCheckable(True)
+        self.sound_action.setChecked(self.preferences.sound_enabled())
+        self.sound_action.toggled.connect(self._on_sound_toggled)
+
     def _build_content(self) -> None:
         central = QWidget()
         root = QVBoxLayout(central)
         central.setObjectName("centralSurface")
-        root.setContentsMargins(22, 18, 22, 14)
-        root.setSpacing(14)
+        root.setContentsMargins(GRID * 6, GRID * 5, GRID * 6, GRID * 4)
+        root.setSpacing(GRID * 4)
         self.setCentralWidget(central)
 
         self.app_header = QFrame()
         self.app_header.setObjectName("appHeader")
         app_header_layout = QHBoxLayout(self.app_header)
-        app_header_layout.setContentsMargins(0, 0, 0, 2)
-        app_header_layout.setSpacing(12)
+        app_header_layout.setContentsMargins(0, 0, 0, 0)
+        app_header_layout.setSpacing(GRID * 3)
         self.brand_label = QLabel()
-        self.brand_label.setPixmap(self.icons.brand_pixmap(46))
-        self.brand_label.setFixedSize(46, 46)
+        self.brand_label.setPixmap(self.icons.brand_pixmap(GRID * 10))
+        self.brand_label.setFixedSize(GRID * 12, GRID * 12)
         app_header_layout.addWidget(self.brand_label)
         identity = QVBoxLayout()
         identity.setSpacing(0)
@@ -219,53 +261,82 @@ class ModFlowWindow(QMainWindow):
         identity.addWidget(subtitle)
         app_header_layout.addLayout(identity)
         app_header_layout.addStretch(1)
+        self.header_add_button = QToolButton()
+        self.header_add_button.setObjectName("headerIconButton")
+        self.header_add_button.setDefaultAction(self.add_action)
+        self.header_add_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.header_add_button.setIconSize(QSize(GRID * 6, GRID * 6))
+        app_header_layout.addWidget(self.header_add_button)
+        self.header_audit_button = QToolButton()
+        self.header_audit_button.setObjectName("headerIconButton")
+        self.header_audit_button.setDefaultAction(self.audit_action)
+        self.header_audit_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.header_audit_button.setIconSize(QSize(GRID * 6, GRID * 6))
+        app_header_layout.addWidget(self.header_audit_button)
+        header_divider = QFrame()
+        header_divider.setObjectName("headerDivider")
+        app_header_layout.addWidget(header_divider)
         self.header_open_button = QToolButton()
         self.header_open_button.setObjectName("headerIconButton")
         self.header_open_button.setDefaultAction(self.open_action)
         self.header_open_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.header_open_button.setIconSize(QSize(20, 20))
+        self.header_open_button.setIconSize(QSize(GRID * 6, GRID * 6))
         app_header_layout.addWidget(self.header_open_button)
         self.header_credentials_button = QToolButton()
         self.header_credentials_button.setObjectName("headerIconButton")
         self.header_credentials_button.setDefaultAction(self.credentials_action)
         self.header_credentials_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.header_credentials_button.setIconSize(QSize(20, 20))
+        self.header_credentials_button.setIconSize(QSize(GRID * 6, GRID * 6))
         app_header_layout.addWidget(self.header_credentials_button)
+        self.header_sound_button = QToolButton()
+        self.header_sound_button.setObjectName("headerIconButton")
+        self.header_sound_button.setDefaultAction(self.sound_action)
+        self.header_sound_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.header_sound_button.setIconSize(QSize(GRID * 6, GRID * 6))
+        app_header_layout.addWidget(self.header_sound_button)
         self.header_refresh_button = QToolButton()
         self.header_refresh_button.setObjectName("headerIconButton")
         self.header_refresh_button.setDefaultAction(self.refresh_action)
         self.header_refresh_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.header_refresh_button.setIconSize(QSize(20, 20))
+        self.header_refresh_button.setIconSize(QSize(GRID * 6, GRID * 6))
         app_header_layout.addWidget(self.header_refresh_button)
         root.addWidget(self.app_header)
 
         self.context_panel = QFrame()
         self.context_panel.setObjectName("targetPanel")
         context_layout = QGridLayout(self.context_panel)
-        context_layout.setContentsMargins(16, 14, 16, 14)
-        context_layout.setHorizontalSpacing(12)
-        context_layout.setVerticalSpacing(8)
-        target_label = QLabel("Цільова тека")
-        target_label.setObjectName("fieldLabel")
-        context_layout.addWidget(target_label, 0, 0)
+        context_layout.setContentsMargins(GRID * 4, GRID * 4, GRID * 4, GRID * 4)
+        context_layout.setHorizontalSpacing(GRID * 3)
+        context_layout.setVerticalSpacing(GRID)
+        self.target_label = QLabel("Цільовий instance / тека mods")
+        self.target_label.setObjectName("fieldLabel")
+        context_layout.addWidget(self.target_label, 0, 0, 1, 3)
 
-        self.target_combo = QComboBox()
+        self.target_combo = InstanceComboBox(self.theme, self.icons)
         self.target_combo.setObjectName("targetCombo")
         self.target_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.target_combo.setMinimumContentsLength(24)
+        self.target_combo.setIconSize(QSize(GRID * 10, GRID * 10))
+        self.target_combo.setMaxVisibleItems(8)
+        self.target_delegate = InstancePreviewDelegate(self.theme, self.icons, self.target_combo)
+        self.target_combo.view().setItemDelegate(self.target_delegate)
+        self.target_combo.view().setUniformItemSizes(True)
+        if hasattr(self.target_combo.view(), "setSpacing"):
+            self.target_combo.view().setSpacing(GRID)
         self.target_combo.currentIndexChanged.connect(self._on_target_selected)
-        context_layout.addWidget(self.target_combo, 0, 1)
+        context_layout.addWidget(self.target_combo, 1, 0, 1, 2)
 
         self.choose_folder_button = QPushButton(
             self.icons.icon("folder-search"),
             "Інша тека",
         )
+        self.choose_folder_button.setObjectName("targetBrowseButton")
         self.choose_folder_button.setToolTip("Вибрати теку mods або корінь Minecraft вручну")
         self.choose_folder_button.clicked.connect(self._on_choose_mods_folder)
-        context_layout.addWidget(self.choose_folder_button, 0, 2)
+        context_layout.addWidget(self.choose_folder_button, 1, 2)
 
         target_meta = QHBoxLayout()
-        target_meta.setSpacing(7)
+        target_meta.setSpacing(GRID * 2)
         self.mods_count_badge = QLabel()
         self.mods_count_badge.setObjectName("targetMetaBadge")
         target_meta.addWidget(self.mods_count_badge)
@@ -279,21 +350,32 @@ class ModFlowWindow(QMainWindow):
         self.discovery_badge.setObjectName("targetSourceBadge")
         target_meta.addWidget(self.discovery_badge)
         target_meta.addStretch(1)
-        context_layout.addLayout(target_meta, 1, 1, 1, 2)
+        context_layout.addLayout(target_meta, 2, 0, 1, 3)
+        context_layout.setColumnStretch(0, 1)
         context_layout.setColumnStretch(1, 1)
         root.addWidget(self.context_panel)
 
         self.runtime_banner = QFrame()
         self.runtime_banner.setObjectName("stateBanner")
         banner_layout = QHBoxLayout(self.runtime_banner)
-        banner_layout.setContentsMargins(14, 11, 10, 11)
-        banner_layout.setSpacing(12)
+        banner_layout.setContentsMargins(GRID * 3, GRID * 3, GRID * 3, GRID * 3)
+        banner_layout.setSpacing(GRID * 3)
+        self.runtime_accent = QFrame()
+        self.runtime_accent.setObjectName("bannerAccent")
+        self.runtime_accent.setFixedWidth(GRID)
+        banner_layout.addWidget(self.runtime_accent)
+        self.runtime_icon_well = QFrame()
+        self.runtime_icon_well.setObjectName("bannerIconWell")
+        self.runtime_icon_well.setFixedSize(GRID * 10, GRID * 10)
+        runtime_icon_layout = QVBoxLayout(self.runtime_icon_well)
+        runtime_icon_layout.setContentsMargins(0, 0, 0, 0)
         self.runtime_icon_label = QLabel()
-        self.runtime_icon_label.setFixedSize(28, 28)
+        self.runtime_icon_label.setFixedSize(GRID * 10, GRID * 10)
         self.runtime_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        banner_layout.addWidget(self.runtime_icon_label)
+        runtime_icon_layout.addWidget(self.runtime_icon_label)
+        banner_layout.addWidget(self.runtime_icon_well)
         banner_copy = QVBoxLayout()
-        banner_copy.setSpacing(1)
+        banner_copy.setSpacing(GRID)
         self.runtime_title_label = QLabel()
         self.runtime_title_label.setObjectName("bannerTitle")
         banner_copy.addWidget(self.runtime_title_label)
@@ -323,8 +405,8 @@ class ModFlowWindow(QMainWindow):
         self.bottom_bar = QFrame()
         self.bottom_bar.setObjectName("bottomBar")
         bottom_layout = QHBoxLayout(self.bottom_bar)
-        bottom_layout.setContentsMargins(12, 10, 0, 0)
-        bottom_layout.setSpacing(8)
+        bottom_layout.setContentsMargins(GRID * 3, GRID * 3, 0, 0)
+        bottom_layout.setSpacing(GRID * 2)
         self.selection_label = QLabel()
         self.selection_label.setObjectName("secondaryLabel")
         bottom_layout.addWidget(self.selection_label, 1)
@@ -362,7 +444,7 @@ class ModFlowWindow(QMainWindow):
         icon_well = QFrame()
         icon_well.setObjectName("statusIconWell")
         icon_well.setProperty("tone", tone_name)
-        icon_well.setFixedSize(78, 78)
+        icon_well.setFixedSize(GRID * 20, GRID * 20)
         icon_layout = QVBoxLayout(icon_well)
         icon_layout.setContentsMargins(0, 0, 0, 0)
         icon_label = QLabel()
@@ -394,11 +476,11 @@ class ModFlowWindow(QMainWindow):
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(16)
 
-        sync_panel = QFrame()
-        sync_panel.setObjectName("syncPrimaryPanel")
-        sync_layout = QHBoxLayout(sync_panel)
-        sync_layout.setContentsMargins(22, 20, 20, 20)
-        sync_layout.setSpacing(18)
+        self.sync_panel = QFrame()
+        self.sync_panel.setObjectName("syncPrimaryPanel")
+        sync_layout = QHBoxLayout(self.sync_panel)
+        sync_layout.setContentsMargins(GRID * 5, GRID * 5, GRID * 5, GRID * 5)
+        sync_layout.setSpacing(GRID * 4)
 
         self.idle_drive_icon = QLabel()
         self.idle_drive_icon.setObjectName("syncIconWell")
@@ -407,57 +489,33 @@ class ModFlowWindow(QMainWindow):
         sync_layout.addWidget(self.idle_drive_icon)
 
         sync_copy = QVBoxLayout()
-        sync_copy.setSpacing(3)
-        eyebrow = QLabel("ОСНОВНЕ ДЖЕРЕЛО")
-        eyebrow.setObjectName("syncEyebrow")
-        sync_copy.addWidget(eyebrow)
-        sync_title = QLabel("Синхронізація з Google Drive")
-        sync_title.setObjectName("pageTitle")
-        sync_copy.addWidget(sync_title)
-        sync_body = QLabel(
-            "Знаходимо нові та змінені моди, перевіряємо їх і лише потім "
-            "пропонуємо встановлення."
+        sync_copy.setSpacing(GRID)
+        self.sync_eyebrow = QLabel("GOOGLE DRIVE")
+        self.sync_eyebrow.setObjectName("syncEyebrow")
+        sync_copy.addWidget(self.sync_eyebrow)
+        self.sync_title = QLabel("Оновити моди з Google Drive")
+        self.sync_title.setObjectName("pageTitle")
+        sync_copy.addWidget(self.sync_title)
+        self.sync_body = QLabel(
+            "Завантажимо тільки нові та змінені JAR, паралельно перевіримо "
+            "їх і покажемо точний план перед встановленням."
         )
-        sync_body.setObjectName("syncBody")
-        sync_body.setWordWrap(True)
-        sync_copy.addWidget(sync_body)
-        self.auto_sync_checkbox = QCheckBox("Перевіряти автоматично під час запуску")
-        self.auto_sync_checkbox.setChecked(self.auto_sync_enabled)
-        self.auto_sync_checkbox.toggled.connect(self._on_auto_sync_toggled)
-        sync_copy.addWidget(self.auto_sync_checkbox)
+        self.sync_body.setObjectName("syncBody")
+        self.sync_body.setWordWrap(True)
+        sync_copy.addWidget(self.sync_body)
         sync_layout.addLayout(sync_copy, 1)
 
-        self.idle_drive_button = QPushButton(
-            self.icons.icon("cloud-download", self.theme.accent_text),
-            "Перевірити зараз",
-        )
+        self.idle_drive_button = QPushButton("Перевірити оновлення")
         self.idle_drive_button.setObjectName("syncPrimaryButton")
-        self.idle_drive_button.setMinimumWidth(176)
+        self.idle_drive_button.setMinimumWidth(184)
         self.idle_drive_button.clicked.connect(self.drive_action.trigger)
+        self._cta_shadow = QGraphicsDropShadowEffect(self.idle_drive_button)
+        self._cta_shadow.setOffset(0, 4)
+        self._cta_shadow.setBlurRadius(14)
+        self.idle_drive_button.setGraphicsEffect(self._cta_shadow)
+        self.idle_drive_button.installEventFilter(self)
         sync_layout.addWidget(self.idle_drive_button)
-        layout.addWidget(sync_panel)
-
-        tools_title = QLabel("Додаткові інструменти")
-        tools_title.setObjectName("fieldLabel")
-        layout.addWidget(tools_title)
-        tools = QHBoxLayout()
-        tools.setSpacing(8)
-        self.idle_add_button = QPushButton(
-            self.icons.icon("file-plus"),
-            "Перевірити локальний JAR",
-        )
-        self.idle_add_button.setToolTip(self.add_action.toolTip())
-        self.idle_add_button.clicked.connect(self.add_action.trigger)
-        tools.addWidget(self.idle_add_button)
-        self.idle_audit_button = QPushButton(
-            self.icons.icon("shield-check"),
-            "Аудит установленої збірки",
-        )
-        self.idle_audit_button.setToolTip(self.audit_action.toolTip())
-        self.idle_audit_button.clicked.connect(self.audit_action.trigger)
-        tools.addWidget(self.idle_audit_button)
-        tools.addStretch(1)
-        layout.addLayout(tools)
+        layout.addWidget(self.sync_panel)
 
         safety = QHBoxLayout()
         safety.setSpacing(8)
@@ -497,10 +555,25 @@ class ModFlowWindow(QMainWindow):
         self.progress_detail.setObjectName("secondaryLabel")
         self.progress_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         progress_line.addWidget(self.progress_detail, 1)
+        self.progress_speed = QLabel()
+        self.progress_speed.setObjectName("progressSpeed")
+        progress_line.addWidget(self.progress_speed)
         self.progress_count = QLabel()
         self.progress_count.setObjectName("secondaryLabel")
         progress_line.addWidget(self.progress_count)
         layout.addLayout(progress_line)
+        progress_actions = QHBoxLayout()
+        progress_actions.addStretch(1)
+        self.cancel_task_button = QPushButton(
+            self.icons.icon("circle-x", self.theme.danger),
+            "Зупинити",
+        )
+        self.cancel_task_button.setObjectName("cancelButton")
+        self.cancel_task_button.clicked.connect(self._on_cancel_task)
+        self.cancel_task_button.hide()
+        progress_actions.addWidget(self.cancel_task_button)
+        progress_actions.addStretch(1)
+        layout.addLayout(progress_actions)
         layout.addStretch(1)
         self.progress_page = page
         self.stack.addWidget(page)
@@ -509,7 +582,7 @@ class ModFlowWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(GRID * 3)
         results_header = QHBoxLayout()
         results_header.setSpacing(8)
         self.results_title = QLabel("Результати перевірки")
@@ -573,7 +646,7 @@ class ModFlowWindow(QMainWindow):
             self.error_title,
             self.error_body,
         ) = self._status_page(
-            "circle-x",
+            "state-error",
             "danger",
             "Операцію не завершено",
             "",
@@ -599,7 +672,7 @@ class ModFlowWindow(QMainWindow):
             self.done_title,
             self.done_body,
         ) = self._status_page(
-            "package-check",
+            "state-done",
             "positive",
             "Готово",
             "",
@@ -651,23 +724,28 @@ class ModFlowWindow(QMainWindow):
 
     def _apply_icons(self) -> None:
         self.setWindowIcon(self.icons.brand_icon())
-        self.brand_label.setPixmap(self.icons.brand_pixmap(46))
+        self.brand_label.setPixmap(self.icons.brand_pixmap(GRID * 10))
         self.drive_action.setIcon(self.icons.icon("cloud-download"))
         self.add_action.setIcon(self.icons.icon("file-plus"))
         self.audit_action.setIcon(self.icons.icon("shield-check"))
         self.open_action.setIcon(self.icons.icon("folder-open"))
         self.credentials_action.setIcon(self.icons.icon("key-round"))
         self.refresh_action.setIcon(self.icons.icon("refresh-cw"))
+        sound_enabled = self.sound_action.isChecked()
+        sound_icon = "volume-2" if sound_enabled else "volume-x"
+        sound_color = self.theme.info if sound_enabled else self.theme.muted
+        self.sound_action.setIcon(self.icons.icon(sound_icon, sound_color))
         self.choose_folder_button.setIcon(self.icons.icon("folder-search"))
         self.security_icon.setPixmap(self.icons.pixmap("shield-check", 17, self.theme.positive))
-        self.idle_drive_button.setIcon(self.icons.icon("cloud-download", self.theme.accent_text))
-        self.idle_add_button.setIcon(self.icons.icon("file-plus"))
-        self.idle_audit_button.setIcon(self.icons.icon("shield-check"))
-        self.idle_drive_icon.setPixmap(self.icons.pixmap("cloud-download", 30, self.theme.info))
+        self.idle_drive_button.setIcon(QIcon())
+        shadow_color = QColor(self.theme.accent)
+        shadow_color.setAlpha(78 if self.theme.dark else 54)
+        self._cta_shadow.setColor(shadow_color)
         self.progress_icon.setPixmap(self.icons.pixmap("search", 34, self.theme.accent))
-        self.error_icon.setPixmap(self.icons.pixmap("circle-x", 38, self.theme.danger))
+        self.cancel_task_button.setIcon(self.icons.icon("circle-x", self.theme.danger))
+        self.error_icon.setPixmap(self.icons.pixmap("state-error", 40))
         self.error_primary_button.setIcon(self.icons.icon("rotate-ccw", self.theme.accent_text))
-        self.done_icon.setPixmap(self.icons.pixmap("package-check", 38, self.theme.positive))
+        self.done_icon.setPixmap(self.icons.pixmap("state-done", 40))
         self.details_button.setIcon(self.icons.icon("info"))
         self.clear_button.setIcon(self.icons.icon("trash-2"))
         self.install_button.setIcon(self.icons.icon("download", self.theme.accent_text))
@@ -678,6 +756,11 @@ class ModFlowWindow(QMainWindow):
         self.selection_delegate.icons = self.icons
         self.status_delegate.theme = self.theme
         self.status_delegate.icons = self.icons
+        self.target_delegate.theme = self.theme
+        self.target_delegate.icons = self.icons
+        self.target_combo.set_theme(self.theme, self.icons)
+        for index, target in enumerate(self.targets):
+            self.target_combo.setItemIcon(index, self.icons.target_preview(target, GRID * 10))
         self.result_tree.viewport().update()
         self._refresh_status_banner()
 
@@ -717,6 +800,63 @@ class ModFlowWindow(QMainWindow):
             QTimer.singleShot(0, self._refresh_theme)
         return handled
 
+    def eventFilter(self, watched: object, event: QEvent) -> bool:
+        if watched is getattr(self, "idle_drive_button", None):
+            blur = None
+            if event.type() == QEvent.Type.Enter:
+                blur = 24.0
+            elif event.type() == QEvent.Type.Leave:
+                blur = 14.0
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                blur = 10.0
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                blur = 24.0
+            if blur is not None:
+                self._animate_cta_shadow(blur)
+        return super().eventFilter(watched, event)
+
+    def _animate_cta_shadow(self, end_value: float) -> None:
+        animation = self._cta_shadow_animation
+        if animation is not None:
+            animation.stop()
+        animation = QPropertyAnimation(self._cta_shadow, b"blurRadius", self)
+        animation.setDuration(150)
+        animation.setStartValue(self._cta_shadow.blurRadius())
+        animation.setEndValue(end_value)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._cta_shadow_animation = animation
+        animation.start()
+
+    def _on_sound_toggled(self, enabled: bool) -> None:
+        self.preferences.set_sound_enabled(enabled)
+        self.sound_action.setIcon(
+            self.icons.icon(
+                "volume-2" if enabled else "volume-x",
+                self.theme.info if enabled else self.theme.muted,
+            )
+        )
+        self.sound_action.setToolTip(
+            "Вимкнути звуки інтерфейсу"
+            if enabled
+            else "Увімкнути звуки інтерфейсу"
+        )
+        if enabled:
+            self._play_sound("start")
+
+    def _play_sound(self, cue: str) -> None:
+        if not self.preferences.sound_enabled():
+            return
+        path = SOUND_ROOT / f"{cue}.wav"
+        if not path.is_file():
+            return
+        effect = self._sound_effects.get(cue)
+        if effect is None:
+            effect = QSoundEffect(self)
+            effect.setSource(QUrl.fromLocalFile(str(path)))
+            effect.setVolume(0.16)
+            self._sound_effects[cue] = effect
+        effect.play()
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._update_responsive_layout()
@@ -732,7 +872,29 @@ class ModFlowWindow(QMainWindow):
         self.target_combo.blockSignals(True)
         self.target_combo.clear()
         for target in self.targets:
-            self.target_combo.addItem(target.name, target.target_id)
+            version = (
+                f"Minecraft {target.minecraft_version}"
+                if target.minecraft_version != "unknown"
+                else "Minecraft не визначено"
+            )
+            loader = (
+                target.loader.title()
+                if target.loader != "unknown"
+                else "Завантажувач не визначено"
+            )
+            if target.loader_version != "unknown" and target.loader != "unknown":
+                loader += f" {target.loader_version}"
+            installed = count_installed_mods(target)
+            self.target_combo.addItem(
+                self.icons.target_preview(target, GRID * 10),
+                target.name,
+                target.target_id,
+            )
+            self.target_combo.setItemData(
+                self.target_combo.count() - 1,
+                f"{version} · {loader} · {installed} JAR",
+                TARGET_SUBTITLE_ROLE,
+            )
             self.target_combo.setItemData(
                 self.target_combo.count() - 1,
                 str(target.mods_dir),
@@ -862,13 +1024,15 @@ class ModFlowWindow(QMainWindow):
             runtime_state=self.runtime_state,
             sync_state=self.sync_state,
             sync_message=self.sync_message,
-            auto_sync_enabled=self.auto_sync_checkbox.isChecked(),
         )
         icon_color = getattr(self.theme, spec.color_role)
         self.runtime_title_label.setText(spec.title)
         self.runtime_label.setText(spec.body)
+        self.runtime_banner.setVisible(spec.visible)
         self.runtime_banner.setProperty("tone", spec.tone)
-        self.runtime_icon_label.setPixmap(self.icons.pixmap(spec.icon, 22, icon_color))
+        self.runtime_accent.setProperty("tone", spec.tone)
+        self.runtime_icon_well.setProperty("tone", spec.tone)
+        self.runtime_icon_label.setPixmap(self.icons.pixmap(spec.icon, 24, icon_color))
         self.banner_action = (
             self._poll_runtime_state
             if spec.action is BannerAction.REFRESH_RUNTIME
@@ -880,26 +1044,70 @@ class ModFlowWindow(QMainWindow):
             self.runtime_refresh_button.setIcon(self.icons.icon(spec.action_icon))
         self.runtime_banner.style().unpolish(self.runtime_banner)
         self.runtime_banner.style().polish(self.runtime_banner)
+        for widget in (self.runtime_accent, self.runtime_icon_well):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        self._refresh_drive_panel()
+
+    def _refresh_drive_panel(self) -> None:
+        if not hasattr(self, "sync_title"):
+            return
+        credentials_ready = has_credentials_hint()
+        if not credentials_ready:
+            self.sync_eyebrow.setText("GOOGLE DRIVE · ПІДКЛЮЧЕННЯ")
+            self.sync_title.setText("Підключити Google Drive")
+            self.sync_body.setText(
+                "Оберіть service-account.json один раз. Ключ буде збережено "
+                "у системному сховищі облікових даних."
+            )
+            self._set_drive_visual("setup", "drive-connect", self.theme.warning)
+            self.idle_drive_button.setText("Підключити Drive")
+            return
+        if self.sync_state is SyncState.CURRENT:
+            self.sync_eyebrow.setText("GOOGLE DRIVE · АКТУАЛЬНО")
+            self.sync_title.setText("Моди актуальні")
+            self.sync_body.setText(
+                self.sync_message or "Нових або змінених JAR у Google Drive немає."
+            )
+            self._set_drive_visual("current", "drive-current", self.theme.positive)
+            self.idle_drive_button.setText("Перевірити ще раз")
+            return
+        self.sync_eyebrow.setText("GOOGLE DRIVE · ОСНОВНЕ ДЖЕРЕЛО")
+        self.sync_title.setText("Оновити моди з Google Drive")
+        self.sync_body.setText(
+            "Завантажимо тільки нові та змінені JAR, паралельно перевіримо "
+            "їх і покажемо точний план перед встановленням."
+        )
+        self._set_drive_visual("ready", "drive-ready", self.theme.info)
+        self.idle_drive_button.setText("Перевірити оновлення")
+
+    def _set_drive_visual(self, state: str, icon_name: str, color: QColor) -> None:
+        changed = state != self._drive_visual_state
+        self._drive_visual_state = state
+        self.sync_panel.setProperty("state", state)
+        self.idle_drive_icon.setProperty("state", state)
+        self.idle_drive_icon.setPixmap(self.icons.pixmap(icon_name, GRID * 10, color))
+        for widget in (self.sync_panel, self.idle_drive_icon):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        if not changed or not self.isVisible():
+            return
+        if self._drive_state_animation is not None:
+            self._drive_state_animation.stop()
+        effect = QGraphicsOpacityEffect(self.idle_drive_icon)
+        self.idle_drive_icon.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(240)
+        animation.setStartValue(0.35)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.finished.connect(lambda: self.idle_drive_icon.setGraphicsEffect(None))
+        self._drive_state_animation = animation
+        animation.start()
 
     def _on_banner_action(self, _checked: bool = False) -> None:
         if self.banner_action is not None:
             self.banner_action()
-
-    def _on_auto_sync_toggled(self, enabled: bool) -> None:
-        self.auto_sync_enabled = enabled
-        self.preferences.auto_sync_on_startup = enabled
-        self._refresh_status_banner()
-
-    def _auto_sync_on_startup(self) -> None:
-        if (
-            self.auto_sync_checkbox.isChecked()
-            and has_credentials_hint()
-            and self.current_target is not None
-            and self.current_target.valid
-            and not self.busy
-            and self.view_state is ViewState.IDLE
-        ):
-            self._start_drive_sync()
 
     def _refresh_actions(self) -> None:
         has_target = self.current_target is not None and self.current_target.valid
@@ -913,32 +1121,59 @@ class ModFlowWindow(QMainWindow):
         self.choose_folder_button.setEnabled(not self.busy)
         self.target_combo.setEnabled(bool(self.targets) and not self.busy)
         self.idle_drive_button.setEnabled(ready)
-        self.idle_drive_button.setText(
-            "Перевірити зараз" if has_credentials_hint() else "Підключити Google Drive"
-        )
-        self.idle_add_button.setEnabled(ready)
-        self.idle_audit_button.setEnabled(ready)
+        self._cta_shadow.setEnabled(ready)
+        self._refresh_drive_panel()
         selected = len(self._selected_results()) if hasattr(self, "result_tree") else 0
         self.install_button.setEnabled(
             ready and selected > 0 and self.runtime_state == RuntimeState.STOPPED
         )
 
-    def _start_progress(self, title: str, stage: str) -> None:
+    def _start_progress(self, title: str, stage: str, *, cancellable: bool = False) -> None:
         self.busy = True
         self.view_state = ViewState.PROGRESS
         self.progress_title.setText(title)
         self.progress_stage.setText(stage)
         self.progress_detail.setText("")
+        self.progress_speed.setText("")
         self.progress_count.setText("")
         self.progress_bar.setRange(0, 0)
+        self.cancel_task_button.setVisible(cancellable)
+        self.cancel_task_button.setEnabled(cancellable)
+        self.cancel_task_button.setText("Зупинити")
+        self._progress_phase = ""
+        self._progress_sample_time = time.monotonic()
+        self._progress_sample_value = 0
+        self._progress_bytes_per_second = 0.0
         self._transition_to(self.progress_page)
         self.bottom_bar.hide()
         self.statusBar().showMessage(stage)
         self._refresh_actions()
+        self._start_progress_pulse()
+        self._play_sound("start")
 
     def _finish_busy(self) -> None:
         self.busy = False
+        if self._progress_animation is not None:
+            self._progress_animation.stop()
+            self._progress_animation = None
+        self.progress_icon.setGraphicsEffect(None)
+        self.cancel_task_button.hide()
         self._refresh_actions()
+
+    def _start_progress_pulse(self) -> None:
+        if self._progress_animation is not None:
+            self._progress_animation.stop()
+        effect = QGraphicsOpacityEffect(self.progress_icon)
+        self.progress_icon.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(1_100)
+        animation.setStartValue(1.0)
+        animation.setKeyValueAt(0.5, 0.48)
+        animation.setEndValue(1.0)
+        animation.setLoopCount(-1)
+        animation.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._progress_animation = animation
+        animation.start()
 
     def _apply_progress(self, update: OperationProgress) -> None:
         labels = {
@@ -960,7 +1195,7 @@ class ModFlowWindow(QMainWindow):
             if update.current_name:
                 detail += f": {update.current_name}"
             self.sync_message = detail
-            self._refresh_status_banner()
+            self.runtime_label.setText(detail)
         if update.total > 0:
             if update.total > 2_000_000_000:
                 maximum = 1_000
@@ -970,9 +1205,41 @@ class ModFlowWindow(QMainWindow):
                 value = int(min(update.completed, update.total))
             self.progress_bar.setRange(0, max(maximum, 1))
             self.progress_bar.setValue(value)
-            self.progress_count.setText(f"{update.completed} / {update.total}")
+            if update.phase == "drive-download":
+                now = time.monotonic()
+                if update.phase != self._progress_phase:
+                    self._progress_phase = update.phase
+                    self._progress_sample_time = now
+                    self._progress_sample_value = update.completed
+                    self._progress_bytes_per_second = 0.0
+                else:
+                    elapsed = now - self._progress_sample_time
+                    advanced = update.completed - self._progress_sample_value
+                    if elapsed >= 0.15 and advanced >= 0:
+                        instant = advanced / elapsed
+                        self._progress_bytes_per_second = (
+                            instant
+                            if self._progress_bytes_per_second <= 0
+                            else self._progress_bytes_per_second * 0.72 + instant * 0.28
+                        )
+                        self._progress_sample_time = now
+                        self._progress_sample_value = update.completed
+                self.progress_count.setText(
+                    f"{_format_bytes(update.completed)} / {_format_bytes(update.total)}"
+                )
+                if self._progress_bytes_per_second > 0:
+                    remaining = max(update.total - update.completed, 0)
+                    self.progress_speed.setText(
+                        f"{_format_bytes(self._progress_bytes_per_second)}/с  •  "
+                        f"{_format_eta(remaining / self._progress_bytes_per_second)}"
+                    )
+            else:
+                self._progress_phase = update.phase
+                self.progress_speed.setText("")
+                self.progress_count.setText(f"{update.completed} / {update.total}")
         else:
             self.progress_bar.setRange(0, 0)
+            self.progress_speed.setText("")
             self.progress_count.setText("")
 
     def _run_task(
@@ -980,14 +1247,35 @@ class ModFlowWindow(QMainWindow):
         operation: TaskOperation,
         succeeded: Callable[[object], None],
         failed: Callable[[Exception], None],
+        cancelled: Callable[[], None] | None = None,
     ) -> None:
         worker = BackgroundTask(operation)
         self.workers.add(worker)
+        self.active_worker = worker
         worker.signals.progress.connect(self._apply_progress)
         worker.signals.succeeded.connect(succeeded)
         worker.signals.failed.connect(failed)
-        worker.signals.finished.connect(lambda task=worker: self.workers.discard(task))
+        if cancelled is not None:
+            worker.signals.cancelled.connect(cancelled)
+        worker.signals.finished.connect(lambda task=worker: self._task_finished(task))
         self.thread_pool.start(worker)
+
+    def _task_finished(self, worker: BackgroundTask) -> None:
+        self.workers.discard(worker)
+        if self.active_worker is worker:
+            self.active_worker = None
+
+    def _on_cancel_task(self, _checked: bool = False) -> None:
+        worker = self.active_worker
+        if worker is None or not self.busy:
+            return
+        worker.cancel()
+        self.cancel_task_button.setEnabled(False)
+        self.cancel_task_button.setText("Зупиняємо…")
+        self.progress_stage.setText("Безпечна зупинка операції")
+        self.progress_speed.setText("")
+        self.statusBar().showMessage("Зупиняємо поточну операцію…")
+        self._play_sound("cancel")
 
     def _on_choose_drive_key(self) -> None:
         if self.busy:
@@ -1003,7 +1291,10 @@ class ModFlowWindow(QMainWindow):
         path = Path(selected)
         self._start_progress("Підключення Google Drive", "Перевірка та збереження ключа")
 
-        def operation(_progress: ProgressCallback) -> object:
+        def operation(
+            _progress: ProgressCallback,
+            _cancellation: CancellationToken,
+        ) -> object:
             return store_service_account(path.read_text(encoding="utf-8"))
 
         def succeeded(_account: object) -> None:
@@ -1049,12 +1340,19 @@ class ModFlowWindow(QMainWindow):
             SyncState.CHECKING,
             "Авторизація та отримання списку файлів.",
         )
-        self._start_progress("Синхронізація з Google Drive", "Авторизація та отримання списку")
+        self._start_progress(
+            "Синхронізація з Google Drive",
+            "Авторизація та отримання списку",
+            cancellable=True,
+        )
         staging_root = Path(tempfile.mkdtemp(prefix="mod-flow-drive-"))
         self.drive_staging_dir = staging_root
         staging_dir = staging_root / "downloads"
 
-        def operation(progress: ProgressCallback) -> object:
+        def operation(
+            progress: ProgressCallback,
+            cancellation: CancellationToken,
+        ) -> object:
             account = load_service_account()
             client = GoogleDriveClient(account)
             download = client.download_changed(
@@ -1062,14 +1360,16 @@ class ModFlowWindow(QMainWindow):
                 staging_dir,
                 DEFAULT_FOLDER_ID,
                 progress,
+                cancellation,
             )
             results = scan_many(
                 download.downloaded,
                 target,
-                run_clamav=True,
+                run_clamav=os.name != "nt",
                 compare_installed=True,
                 source_kind="drive",
                 progress=progress,
+                cancellation=cancellation,
             )
             return results, download
 
@@ -1113,7 +1413,17 @@ class ModFlowWindow(QMainWindow):
                 secondary_action,
             )
 
-        self._run_task(operation, succeeded, failed)
+        def cancelled() -> None:
+            self._finish_busy()
+            self._cleanup_drive_staging()
+            self._set_sync_state(
+                SyncState.READY,
+                "Перевірку зупинено. Локальні моди не змінено.",
+            )
+            self.statusBar().showMessage("Синхронізацію зупинено", 5_000)
+            self._show_idle_state()
+
+        self._run_task(operation, succeeded, failed, cancelled)
 
     def _on_add_files(self) -> None:
         if self.current_target is None or self.busy:
@@ -1125,7 +1435,13 @@ class ModFlowWindow(QMainWindow):
             "Minecraft mods (*.jar)",
         )
         if paths:
-            self._start_scan([Path(path) for path in paths], "candidate", True, True, "Нові моди")
+            self._start_scan(
+                [Path(path) for path in paths],
+                "candidate",
+                True,
+                os.name != "nt",
+                "Нові моди",
+            )
 
     def _on_audit_target(self) -> None:
         target = self.current_target
@@ -1149,9 +1465,16 @@ class ModFlowWindow(QMainWindow):
         if target is None or self.busy:
             return
         self._clear_results(show_idle=False)
-        self._start_progress("Перевірка модів", f"Підготовка {len(paths)} JAR")
+        self._start_progress(
+            "Перевірка модів",
+            f"Підготовка {len(paths)} JAR",
+            cancellable=True,
+        )
 
-        def operation(progress: ProgressCallback) -> object:
+        def operation(
+            progress: ProgressCallback,
+            cancellation: CancellationToken,
+        ) -> object:
             return scan_many(
                 paths,
                 target,
@@ -1159,6 +1482,7 @@ class ModFlowWindow(QMainWindow):
                 compare_installed=compare_installed,
                 source_kind=source_kind,
                 progress=progress,
+                cancellation=cancellation,
             )
 
         def succeeded(results: object) -> None:
@@ -1177,7 +1501,12 @@ class ModFlowWindow(QMainWindow):
                 self._show_idle_state,
             )
 
-        self._run_task(operation, succeeded, failed)
+        def cancelled() -> None:
+            self._finish_busy()
+            self.statusBar().showMessage("Перевірку зупинено", 5_000)
+            self._show_idle_state()
+
+        self._run_task(operation, succeeded, failed, cancelled)
 
     def _render_results(self, title: str) -> None:
         self.result_tree.blockSignals(True)
@@ -1219,6 +1548,7 @@ class ModFlowWindow(QMainWindow):
         self._transition_to(self.results_page)
         self.bottom_bar.show()
         self._update_selection()
+        self._play_sound("success")
 
     def _on_result_toggled(self, _item: QTreeWidgetItem, _column: int) -> None:
         self._update_selection()
@@ -1280,7 +1610,10 @@ class ModFlowWindow(QMainWindow):
         installing_drive_results = any(result.source_kind == "drive" for result in selected)
         self._start_progress("Встановлення модів", f"Підготовка {len(selected)} JAR")
 
-        def operation(progress: ProgressCallback) -> object:
+        def operation(
+            progress: ProgressCallback,
+            _cancellation: CancellationToken,
+        ) -> object:
             return install_results(selected, target, progress=progress)
 
         def succeeded(receipt: object) -> None:
@@ -1336,6 +1669,8 @@ class ModFlowWindow(QMainWindow):
         self.error_secondary_action = secondary_action
         self._transition_to(self.error_page)
         self.bottom_bar.hide()
+        QApplication.alert(self, 1_500)
+        self._play_sound("error")
 
     def _show_done_state(self, title: str, body: str) -> None:
         self.view_state = ViewState.DONE
@@ -1349,6 +1684,8 @@ class ModFlowWindow(QMainWindow):
         self.done_secondary_button.setIcon(self.icons.icon("folder-open"))
         self._transition_to(self.done_page)
         self.bottom_bar.hide()
+        QApplication.alert(self, 1_200)
+        self._play_sound("success")
 
     def _show_idle_state(self) -> None:
         self.view_state = ViewState.IDLE

@@ -4,6 +4,8 @@ import hashlib
 import json
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -23,9 +25,11 @@ from modflow.drive import (
     WINDOWS_KEYRING_CHUNK_BYTES,
     WINDOWS_KEYRING_MANIFEST_SERVICE,
     WINDOWS_KEYRING_MANIFEST_USERNAME,
+    executable_service_account_path,
     load_service_account,
     store_service_account,
 )
+from modflow.tasks import CancellationToken, TaskCancelled
 
 
 def md5(payload: bytes) -> str:
@@ -60,11 +64,70 @@ class FakeDriveClient(GoogleDriveClient):
     def list_files(self, folder_id: str = "unused") -> tuple[list[DriveFile], int]:
         return self.files, 2
 
-    def download_file(self, remote: DriveFile, destination: Path, progress=None) -> None:
+    def download_file(
+        self,
+        remote: DriveFile,
+        destination: Path,
+        progress=None,
+        cancellation: CancellationToken | None = None,
+    ) -> None:
+        if cancellation is not None:
+            cancellation.raise_if_cancelled()
         payload = self.payloads[remote.name]
         destination.write_bytes(payload)
         if progress:
             progress(len(payload), len(payload))
+
+
+class ConcurrentFakeDriveClient(FakeDriveClient):
+    def __init__(self, files: list[DriveFile], payloads: dict[str, bytes]) -> None:
+        super().__init__(files, payloads)
+        self.lock = threading.Lock()
+        self.overlap = threading.Event()
+        self.active = 0
+        self.max_active = 0
+
+    def download_file(
+        self,
+        remote: DriveFile,
+        destination: Path,
+        progress=None,
+        cancellation: CancellationToken | None = None,
+    ) -> None:
+        with self.lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            if self.active >= 2:
+                self.overlap.set()
+        try:
+            self.overlap.wait(timeout=1)
+            if cancellation is not None:
+                cancellation.raise_if_cancelled()
+            time.sleep(0.02)
+            super().download_file(remote, destination, progress, cancellation)
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+class BlockingResponse:
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.closed = threading.Event()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.closed.set()
+
+    def read(self, _size: int) -> bytes:
+        self.started.set()
+        self.closed.wait(timeout=2)
+        raise OSError("response closed")
 
 
 class ServiceAccountTests(unittest.TestCase):
@@ -115,6 +178,34 @@ class FakeWindowsKeyring:
 
 
 class WindowsCredentialStorageTests(unittest.TestCase):
+    def test_finds_and_imports_service_account_beside_windows_executable(self) -> None:
+        fake = FakeWindowsKeyring()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "ModFlow.exe"
+            adjacent = root / "service-account.json"
+            adjacent.write_text(service_account_json(), encoding="utf-8")
+            marker = root / "config" / "drive-connected"
+            with (
+                patch.dict(sys.modules, {"keyring": fake.as_module()}),
+                patch("modflow.drive.os.name", "nt"),
+                patch.object(sys, "argv", [str(executable)]),
+                patch("modflow.drive.credentials_marker_path", return_value=marker),
+            ):
+                self.assertEqual(executable_service_account_path(), adjacent)
+                loaded = load_service_account()
+
+            self.assertTrue(marker.is_file())
+
+        self.assertEqual(
+            loaded.client_email,
+            "mod-flow@example-project.iam.gserviceaccount.com",
+        )
+        self.assertIn(
+            (WINDOWS_KEYRING_MANIFEST_SERVICE, WINDOWS_KEYRING_MANIFEST_USERNAME),
+            fake.entries,
+        )
+
     def test_large_service_account_round_trips_in_bounded_chunks(self) -> None:
         source = service_account_json()
         serialized = ServiceAccount.from_json(source).to_json()
@@ -174,6 +265,40 @@ class WindowsCredentialStorageTests(unittest.TestCase):
 
 
 class DriveDownloadTests(unittest.TestCase):
+    def test_cancellation_interrupts_an_active_http_download(self) -> None:
+        payload = b"jar"
+        remote = DriveFile("one", "one.jar", md5(payload), len(payload))
+        response = BlockingResponse()
+        cancellation = CancellationToken()
+        client = GoogleDriveClient(ServiceAccount("unused@example.com", "unused"))
+        errors: list[BaseException] = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / remote.name
+
+            def run_download() -> None:
+                try:
+                    client.download_file(remote, destination, cancellation=cancellation)
+                except BaseException as error:
+                    errors.append(error)
+
+            with (
+                patch.object(client, "_authorized_request", return_value=object()),
+                patch("modflow.drive.urllib.request.urlopen", return_value=response),
+            ):
+                worker = threading.Thread(target=run_download)
+                worker.start()
+                self.assertTrue(response.started.wait(timeout=1))
+                cancellation.cancel()
+                worker.join(timeout=1)
+
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(destination.exists())
+            self.assertFalse(destination.with_name(destination.name + ".download").exists())
+
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], TaskCancelled)
+
     def test_downloads_only_changed_files_and_preserves_local_extras(self) -> None:
         unchanged_bytes = b"same jar bytes"
         changed_bytes = b"new changed bytes"
@@ -226,6 +351,41 @@ class DriveDownloadTests(unittest.TestCase):
                 update for update in progress if update.phase == "drive-download"
             ][-1]
             self.assertEqual(final_download.completed, final_download.total)
+
+    def test_downloads_multiple_changed_files_concurrently(self) -> None:
+        payloads = {f"mod-{index}.jar": bytes([index]) * 64 for index in range(6)}
+        files = [
+            DriveFile(str(index), name, md5(payload), len(payload))
+            for index, (name, payload) in enumerate(payloads.items())
+        ]
+        client = ConcurrentFakeDriveClient(files, payloads)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mods = root / "mods"
+            mods.mkdir()
+            result = client.download_changed(mods, root / "staging")
+
+        self.assertEqual(len(result.downloaded), len(files))
+        self.assertGreaterEqual(client.max_active, 2)
+
+    def test_pre_cancelled_download_does_not_create_staging(self) -> None:
+        payload = b"jar"
+        client = FakeDriveClient(
+            [DriveFile("one", "one.jar", md5(payload), len(payload))],
+            {"one.jar": payload},
+        )
+        cancellation = CancellationToken()
+        cancellation.cancel()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mods = root / "mods"
+            mods.mkdir()
+            staging = root / "staging"
+            with self.assertRaises(TaskCancelled):
+                client.download_changed(mods, staging, cancellation=cancellation)
+            self.assertFalse(staging.exists())
 
 
 if __name__ == "__main__":

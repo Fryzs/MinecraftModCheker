@@ -1,4 +1,4 @@
-# Посібник розгортання Windows x64 для ШІ-агента
+# Посібник збирання Windows x64 для Codex і Gemini
 
 ## Мета
 
@@ -25,6 +25,22 @@ Windows-збірку не можна оголошувати готовою за 
 або Linux `.bin`. Підсумковий `ModFlow.exe` має бути створено й запущено у
 Windows.
 
+## Контракт виконання агента
+
+Codex або Gemini мають працювати з наявною робочою копією, а не створювати
+паралельний проєкт чи переписувати скрипт збирання. Перед першою зміною агент:
+
+1. виконує `git status --short` і `git rev-parse HEAD`;
+2. читає `pyproject.toml`, `pysidedeploy.spec`, `tools/build-windows.ps1` і цей
+   документ;
+3. перевіряє, що працює у Windows x64 та використовує Python 3.12 x64;
+4. не скидає й не перезаписує наявні незакомічені зміни;
+5. не додає секрети до командного рядка, журналу, prompt або артефакту.
+
+Якщо робоче дерево має зміни, збірка може використовуватися для локальної
+перевірки, але підсумковий звіт повинен містити позначку `dirty`. Такий ZIP не
+можна називати відтворюваним релізним артефактом.
+
 ## Заборони
 
 ШІ-агент не повинен:
@@ -41,15 +57,32 @@ Windows.
 
 ## Локальна збірка
 
-Відкрийте PowerShell у корені чистої робочої копії:
+Відкрийте PowerShell у корені робочої копії. Спочатку виконайте preflight:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
+git status --short
+git rev-parse HEAD
+py -3.12 -c "import platform,struct; print(platform.platform()); print(struct.calcsize('P') * 8)"
+& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+  -latest -products * `
+  -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+  -property installationPath
+Get-ChildItem -Path . -Filter "service-account.json" -Recurse
+```
+
+Остання команда не повинна знаходити ключ усередині дерева, яке буде
+пакуватися. Після preflight виконайте канонічну збірку:
+
+```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-.\scripts\build-windows.ps1 -Clean -Install
+.\tools\build-windows.ps1
 ```
+
+У `tools/build-windows.ps1` немає параметрів `-Clean` або `-Install`. Агент не
+повинен вигадувати їх чи підміняти шлях `tools` на `scripts`.
 
 Скрипт самостійно виконує такі обов'язкові перевірки:
 
@@ -59,12 +92,52 @@ python -m pip install --upgrade pip
 4. Викликає `pyside6-deploy -c pysidedeploy.spec -f`.
 5. Запускає упакований `ModFlow.exe --help`.
 6. Запускає упакований GUI з `MODFLOW_GUI_SMOKE_TEST=1`.
-7. Перевіряє SVG, Geist і тексти ліцензій усередині автономного каталогу.
-8. Створює ZIP, `BUILD-INFO.txt` і SHA-256.
+7. Перевіряє SVG, 3D preview instance, WAV, Geist і тексти ліцензій усередині
+   автономного каталогу.
+8. Перевіряє, що Windows CLI не показує параметра ClamAV.
+9. Створює ZIP, `BUILD-INFO.txt` і SHA-256.
 
 Параметри `-SkipInstall` і `-SkipTests` дозволено використовувати лише для
 локальної діагностики. Вони не допускаються для артефакту, який буде передано
 користувачеві.
+
+## Готовий prompt для Codex
+
+```text
+Працюй у поточному checkout Mod Flow на Windows x64. Не створюй інший проєкт,
+не скидай незакомічені зміни й не коміть або не публікуй без окремого дозволу.
+Прочитай docs/WINDOWS_DEPLOY_AI.md, pyproject.toml, pysidedeploy.spec і
+tools/build-windows.ps1. Покажи git status --short та поточний commit. Перевір
+Python 3.12 x64 і MSVC x64. Переконайся, що service-account.json не потрапить
+до пакета. Запусти .\tools\build-windows.ps1 без -SkipInstall і -SkipTests.
+Після завершення окремо перевір ZIP, SHA-256, ModFlow.exe --help, GUI smoke,
+Qt Multimedia plugin, assets/previews та assets/sounds. Не виправляй помилку
+вимкненням перевірки. У фіналі наведи точні команди, exit codes, версію,
+commit, dirty/clean, назву ZIP, SHA-256, стан CLI/GUI smoke й неперевірені межі.
+```
+
+Codex має виконувати команди через доступний terminal tool і посилатися на
+фактичний stdout/stderr. План або текст команди без її запуску не є доказом
+збірки.
+
+## Готовий prompt для Gemini
+
+```text
+Виконай перевірену portable-збірку Mod Flow у поточному Windows checkout.
+Спочатку прочитай docs/WINDOWS_DEPLOY_AI.md і покажи git status --short,
+git rev-parse HEAD, версію Python та шлях MSVC з vswhere. Не змінюй і не видаляй
+користувацькі файли, не додавай service-account.json, не створюй тег або release.
+Запусти PowerShell-скрипт .\tools\build-windows.ps1 без skip-параметрів.
+Якщо команда падає, збережи точну помилку та виправ першопричину; не обходь
+unittest, CLI smoke, GUI smoke або перевірку ресурсів. Потім звір .sha256,
+перевір наявність Qt Multimedia, 3D preview, WAV і відсутність ключа в ZIP.
+Фінальна відповідь повинна відрізняти виконані перевірки від припущень і
+містити версію, commit, clean/dirty, PASS/FAIL, шлях артефакту та SHA-256.
+```
+
+Gemini не повинен трактувати згенерований PowerShell, переказ журналу чи зелені
+Linux-тести як виконану Windows-збірку. Потрібні фактичні результати команд із
+того Windows-середовища, де створено EXE.
 
 ## Перевірка результату
 
@@ -76,7 +149,13 @@ Get-ChildItem .\artifacts\inspection -Recurse
 ```
 
 Хеш із `Get-FileHash` має збігатися з `.sha256`. ZIP повинен містити
-`ModFlow.exe`, DLL/плагіни Qt, `modflow/assets/` і `BUILD-INFO.txt`.
+`ModFlow.exe`, DLL/плагіни Qt, multimedia backend, `modflow/assets/` і
+`BUILD-INFO.txt`.
+`service-account.json` у ZIP бути не повинен.
+
+Для локального першого запуску власник ключа може тимчасово покласти
+`service-account.json` поруч із `ModFlow.exe`. Програма імпортує його до
+Credential Manager. Після успішного імпорту відкритий JSON потрібно видалити.
 
 ## GitHub Actions
 

@@ -14,11 +14,11 @@ class StatusBannerTests(unittest.TestCase):
             runtime_state=RuntimeState.STOPPED,
             sync_state=SyncState.CURRENT,
             sync_message="",
-            auto_sync_enabled=True,
         )
 
         self.assertEqual(banner.tone, "error")
-        self.assertEqual(banner.icon, "folder-search")
+        self.assertTrue(banner.visible)
+        self.assertEqual(banner.icon, "state-folder")
         self.assertIn("Теку mods", banner.title)
 
     def test_running_game_exposes_only_the_runtime_refresh_action(self) -> None:
@@ -28,10 +28,10 @@ class StatusBannerTests(unittest.TestCase):
             runtime_state=RuntimeState.RUNNING,
             sync_state=SyncState.READY,
             sync_message="",
-            auto_sync_enabled=True,
         )
 
         self.assertEqual(banner.tone, "running")
+        self.assertTrue(banner.visible)
         self.assertEqual(banner.action, BannerAction.REFRESH_RUNTIME)
         self.assertEqual(banner.action_icon, "refresh-cw")
 
@@ -42,25 +42,25 @@ class StatusBannerTests(unittest.TestCase):
             runtime_state=RuntimeState.UNKNOWN,
             sync_state=SyncState.CHECKING,
             sync_message="Завантаження",
-            auto_sync_enabled=False,
         )
 
         self.assertEqual(banner.tone, "checking")
+        self.assertFalse(banner.visible)
         self.assertIn("Завантаження", banner.body)
         self.assertIn("заблокованим", banner.body)
 
-    def test_ready_state_reports_disabled_automatic_check(self) -> None:
+    def test_ready_state_waits_for_explicit_user_action(self) -> None:
         banner = status_banner(
             target_ready=True,
             credentials_ready=True,
             runtime_state=RuntimeState.STOPPED,
             sync_state=SyncState.READY,
             sync_message="",
-            auto_sync_enabled=False,
         )
 
         self.assertEqual(banner.tone, "ready")
-        self.assertIn("вимкнена", banner.body)
+        self.assertFalse(banner.visible)
+        self.assertIn("Запустіть перевірку", banner.body)
         self.assertEqual(banner.action, BannerAction.NONE)
 
 

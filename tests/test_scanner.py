@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
-from modflow.models import ModTarget, ScanStatus
+from modflow.models import ModTarget, ScanResult, ScanStatus
 from modflow.scanner import minecraft_range_matches, scan_many
 
 
@@ -69,6 +72,43 @@ class VersionRangeTests(unittest.TestCase):
 
 
 class JarScannerTests(unittest.TestCase):
+    def test_scans_multiple_jars_concurrently_and_preserves_input_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = make_target(root)
+            paths = [root / f"candidate-{index}.jar" for index in range(6)]
+            lock = threading.Lock()
+            overlap = threading.Event()
+            active = 0
+            max_active = 0
+
+            def delayed_scan(path, _target, *, source_kind, cancellation):
+                nonlocal active, max_active
+                with lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                    if active >= 2:
+                        overlap.set()
+                try:
+                    overlap.wait(timeout=1)
+                    cancellation.raise_if_cancelled()
+                    time.sleep(0.01)
+                    return ScanResult(path=path, source_kind=source_kind)
+                finally:
+                    with lock:
+                        active -= 1
+
+            with patch("modflow.scanner.scan_jar", side_effect=delayed_scan):
+                results = scan_many(
+                    paths,
+                    target,
+                    run_clamav=False,
+                    compare_installed=False,
+                )
+
+        self.assertGreaterEqual(max_active, 2)
+        self.assertEqual([result.path for result in results], paths)
+
     def test_warns_when_target_compatibility_is_unknown(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,14 +1,7 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-  <path d="m9 12 2 2 4-4" />
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <defs><linearGradient id="shield" x1="5" y1="3" x2="19" y2="21" gradientUnits="userSpaceOnUse"><stop stop-color="#8CF5D3"/><stop offset=".48" stop-color="#31CDA2"/><stop offset="1" stop-color="#15836D"/></linearGradient><linearGradient id="rim" x1="7" y1="4" x2="17" y2="18" gradientUnits="userSpaceOnUse"><stop stop-color="#D3FFF1"/><stop offset="1" stop-color="#58DDBA"/></linearGradient></defs>
+  <path d="M12 2.5c2.3 1.9 4.8 2.8 7.2 3.1v7.1c0 4.7-3.2 7.6-7.2 9.1-4-1.5-7.2-4.4-7.2-9.1V5.6C7.2 5.3 9.7 4.4 12 2.5Z" fill="#041914" opacity=".4" transform="translate(0 .8)"/>
+  <path d="M12 1.7c2.3 1.9 4.8 2.8 7.2 3.1v7.1c0 4.7-3.2 7.6-7.2 9.1-4-1.5-7.2-4.4-7.2-9.1V4.8c2.4-.3 4.9-1.2 7.2-3.1Z" fill="url(#shield)" stroke="url(#rim)" stroke-width=".8"/>
+  <path d="M7.2 6.3c1.7-.4 3.3-1.2 4.8-2.3 1.5 1.1 3.1 1.9 4.8 2.3" fill="none" stroke="#FFFFFF" stroke-width=".8" opacity=".46"/>
+  <path d="m8.6 11.8 2.3 2.4 4.7-5" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

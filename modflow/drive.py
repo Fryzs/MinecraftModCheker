@@ -7,10 +7,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -19,14 +22,16 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from platformdirs import user_config_path
 
+from . import APP_ID, __version__
 from .models import OperationProgress
+from .tasks import CancellationToken
 
 
 DEFAULT_FOLDER_ID = "1RnswiA8_a2gawsEiDqvflwwLqhc1JcDH"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
-APP_ID = "local.aventine.MinecraftModChecker"
+USER_AGENT = f"ModFlow/{__version__}"
 MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024
 MAX_SYNC_SIZE = 8 * 1024 * 1024 * 1024
 LEGACY_KEYRING_USERNAME = "google-service-account"
@@ -35,6 +40,10 @@ WINDOWS_KEYRING_MANIFEST_USERNAME = "manifest"
 WINDOWS_KEYRING_CHUNK_USERNAME = "data"
 WINDOWS_KEYRING_CHUNK_BYTES = 1800
 WINDOWS_KEYRING_MAX_CHUNKS = 16
+MAX_PARALLEL_DOWNLOADS = 8
+MAX_PARALLEL_HASHES = 4
+DOWNLOAD_CHUNK_SIZE = 1024 * 1024
+_NATIVE_PATH = type(Path.cwd())
 
 
 class DriveError(RuntimeError):
@@ -160,10 +169,12 @@ def _http_error_message(error: urllib.error.HTTPError, operation: str) -> DriveE
     return DriveError(f"Google Drive: операцію «{operation}» не виконано{suffix}")
 
 
-def _md5_file(path: Path) -> str:
+def _md5_file(path: Path, cancellation: CancellationToken | None = None) -> str:
     digest = hashlib.md5(usedforsecurity=False)
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            if cancellation is not None:
+                cancellation.raise_if_cancelled()
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -281,9 +292,26 @@ def credentials_marker_path() -> Path:
     return user_config_path("modflow", appauthor=None) / "drive-connected"
 
 
+def executable_service_account_path() -> Path | None:
+    """Return service-account.json beside the launched Windows executable."""
+    if os.name != "nt":
+        return None
+    launch_path = (
+        _NATIVE_PATH(sys.argv[0] or sys.executable)
+        .expanduser()
+        .resolve(strict=False)
+    )
+    candidate = launch_path.parent / "service-account.json"
+    return candidate if candidate.is_file() else None
+
+
 def has_credentials_hint() -> bool:
     configured = os.environ.get("MODFLOW_GOOGLE_SERVICE_ACCOUNT")
-    return bool(configured) or credentials_marker_path().is_file()
+    return (
+        bool(configured)
+        or credentials_marker_path().is_file()
+        or executable_service_account_path() is not None
+    )
 
 
 def load_service_account() -> ServiceAccount:
@@ -338,6 +366,22 @@ def load_service_account() -> ServiceAccount:
             ) from error
         if completed.returncode == 0 and completed.stdout.strip():
             return ServiceAccount.from_json(completed.stdout)
+
+    adjacent = executable_service_account_path()
+    if adjacent is not None:
+        try:
+            text = adjacent.read_text(encoding="utf-8")
+            account = ServiceAccount.from_json(text)
+        except (OSError, DriveError) as error:
+            raise DriveCredentialsMissing(
+                f"Знайдений поруч із ModFlow.exe ключ некоректний: {error}"
+            ) from error
+        try:
+            return store_service_account(text)
+        except DriveError:
+            # The adjacent file remains the source of truth if Credential Manager
+            # is unavailable; never copy it into an unencrypted config file.
+            return account
 
     detail = f" ({keyring_error})" if keyring_error else ""
     raise DriveCredentialsMissing(
@@ -403,11 +447,19 @@ class GoogleDriveClient:
         self.timeout = timeout
         self._access_token = ""
         self._expires_at = 0
+        self._token_lock = threading.Lock()
 
     def _token(self) -> str:
         now = int(time.time())
         if self._access_token and now < self._expires_at - 60:
             return self._access_token
+        with self._token_lock:
+            now = int(time.time())
+            if self._access_token and now < self._expires_at - 60:
+                return self._access_token
+            return self._request_token(now)
+
+    def _request_token(self, now: int) -> str:
         header = _base64url(b'{"alg":"RS256","typ":"JWT"}')
         claims = _base64url(
             json.dumps(
@@ -437,7 +489,7 @@ class GoogleDriveClient:
             ).encode(),
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
-                "User-Agent": "ModFlow/0.2",
+                "User-Agent": USER_AGENT,
             },
             method="POST",
         )
@@ -460,7 +512,7 @@ class GoogleDriveClient:
             url,
             headers={
                 "Authorization": f"Bearer {self._token()}",
-                "User-Agent": "ModFlow/0.2",
+                "User-Agent": USER_AGENT,
             },
         )
 
@@ -530,7 +582,10 @@ class GoogleDriveClient:
         remote: DriveFile,
         destination: Path,
         progress: Callable[[int, int], None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> None:
+        if cancellation is not None:
+            cancellation.raise_if_cancelled()
         url = (
             DRIVE_FILES_URL
             + "/"
@@ -540,15 +595,27 @@ class GoogleDriveClient:
         temporary = destination.with_name(destination.name + ".download")
         try:
             request = self._authorized_request(url)
-            with urllib.request.urlopen(request, timeout=max(self.timeout, 180)) as response:
-                with temporary.open("wb") as output:
-                    completed = 0
-                    while chunk := response.read(1024 * 1024):
-                        output.write(chunk)
-                        completed += len(chunk)
-                        if progress:
-                            progress(completed, remote.size)
-            actual = _md5_file(temporary)
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                unregister = (
+                    cancellation.add_cancel_callback(response.close)
+                    if cancellation is not None
+                    else lambda: None
+                )
+                try:
+                    with temporary.open("wb") as output:
+                        completed = 0
+                        while chunk := response.read(DOWNLOAD_CHUNK_SIZE):
+                            if cancellation is not None:
+                                cancellation.raise_if_cancelled()
+                            output.write(chunk)
+                            completed += len(chunk)
+                            if progress:
+                                progress(completed, remote.size)
+                finally:
+                    unregister()
+            if cancellation is not None:
+                cancellation.raise_if_cancelled()
+            actual = _md5_file(temporary, cancellation)
             if actual != remote.md5:
                 raise DriveError(
                     f"MD5 не збігається для {remote.name}: очікувався {remote.md5}, отримано {actual}."
@@ -560,8 +627,12 @@ class GoogleDriveClient:
                 )
             os.replace(temporary, destination)
         except urllib.error.HTTPError as error:
+            if cancellation is not None:
+                cancellation.raise_if_cancelled()
             raise _http_error_message(error, f"завантаження {remote.name}") from error
-        except OSError as error:
+        except (OSError, ValueError) as error:
+            if cancellation is not None:
+                cancellation.raise_if_cancelled()
             raise DriveError(f"Не вдалося завантажити {remote.name}: {error}") from error
         finally:
             temporary.unlink(missing_ok=True)
@@ -572,8 +643,12 @@ class GoogleDriveClient:
         staging_dir: Path,
         folder_id: str = DEFAULT_FOLDER_ID,
         progress: Callable[[OperationProgress], None] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> DriveDownloadResult:
+        cancellation = cancellation or CancellationToken()
+        cancellation.raise_if_cancelled()
         remote_files, ignored = self.list_files(folder_id)
+        cancellation.raise_if_cancelled()
         total_size = sum(file.size for file in remote_files)
         if total_size > MAX_SYNC_SIZE:
             raise DriveError(
@@ -584,25 +659,43 @@ class GoogleDriveClient:
         unchanged = 0
         available_payloads: set[tuple[str, int]] = set()
         local_files = sorted(mods_dir.glob("*.jar"), key=lambda path: path.name.casefold())
-        for index, local in enumerate(local_files, start=1):
+
+        def hash_local(local: Path) -> tuple[str, int] | None:
             if not local.is_file():
-                continue
+                return None
             try:
-                available_payloads.add((_md5_file(local), local.stat().st_size))
+                return _md5_file(local, cancellation), local.stat().st_size
             except OSError:
-                continue
-            if progress:
-                progress(
-                    OperationProgress(
-                        "local-inventory",
-                        index,
-                        len(local_files),
-                        local.name,
-                    )
-                )
+                return None
+
+        if local_files:
+            workers = min(MAX_PARALLEL_HASHES, len(local_files))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="modflow-md5") as pool:
+                futures = {pool.submit(hash_local, local): local for local in local_files}
+                try:
+                    for index, future in enumerate(as_completed(futures), start=1):
+                        cancellation.raise_if_cancelled()
+                        payload = future.result()
+                        if payload is not None:
+                            available_payloads.add(payload)
+                        if progress:
+                            progress(
+                                OperationProgress(
+                                    "local-inventory",
+                                    index,
+                                    len(local_files),
+                                    futures[future].name,
+                                )
+                            )
+                except BaseException:
+                    cancellation.cancel()
+                    for future in futures:
+                        future.cancel()
+                    raise
 
         pending: list[DriveFile] = []
         for index, remote in enumerate(remote_files, start=1):
+            cancellation.raise_if_cancelled()
             payload = (remote.md5, remote.size)
             if payload in available_payloads:
                 unchanged += 1
@@ -620,30 +713,61 @@ class GoogleDriveClient:
                 )
 
         download_total = sum(remote.size for remote in pending)
-        download_base = 0
-        for remote in pending:
-            destination = staging_dir / remote.name
+        if pending:
+            progress_lock = threading.Lock()
+            downloaded_bytes = {remote.file_id: 0 for remote in pending}
+            aggregate_completed = 0
+            last_emit = 0.0
 
-            def report_file_progress(
-                completed: int,
-                _total: int,
-                *,
-                base: int = download_base,
-                name: str = remote.name,
-            ) -> None:
-                if progress:
-                    progress(
-                        OperationProgress(
-                            "drive-download",
-                            base + completed,
-                            download_total,
-                            name,
-                        )
+            def report_file_progress(remote: DriveFile, completed: int, _total: int) -> None:
+                nonlocal aggregate_completed, last_emit
+                if progress is None:
+                    return
+                with progress_lock:
+                    bounded = min(completed, remote.size)
+                    previous = downloaded_bytes[remote.file_id]
+                    downloaded_bytes[remote.file_id] = bounded
+                    aggregate_completed += max(bounded - previous, 0)
+                    now = time.monotonic()
+                    if aggregate_completed < download_total and now - last_emit < 0.08:
+                        return
+                    last_emit = now
+                    aggregate = aggregate_completed
+                progress(
+                    OperationProgress(
+                        "drive-download",
+                        aggregate,
+                        download_total,
+                        remote.name,
                     )
+                )
 
-            self.download_file(remote, destination, report_file_progress)
-            downloaded.append(destination)
-            download_base += remote.size
+            workers = min(MAX_PARALLEL_DOWNLOADS, len(pending))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="modflow-drive") as pool:
+                futures = {}
+                for remote in pending:
+                    destination = staging_dir / remote.name
+                    future = pool.submit(
+                        self.download_file,
+                        remote,
+                        destination,
+                        lambda completed, total, item=remote: report_file_progress(
+                            item, completed, total
+                        ),
+                        cancellation,
+                    )
+                    futures[future] = destination
+                try:
+                    for future in as_completed(futures):
+                        cancellation.raise_if_cancelled()
+                        future.result()
+                        downloaded.append(futures[future])
+                except BaseException:
+                    cancellation.cancel()
+                    for future in futures:
+                        future.cancel()
+                    raise
+            downloaded.sort(key=lambda path: path.name.casefold())
         return DriveDownloadResult(
             remote_total=len(remote_files),
             unchanged=unchanged,

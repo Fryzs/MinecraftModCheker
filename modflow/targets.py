@@ -49,6 +49,15 @@ _SKIP_DIRECTORIES = {
 _MAX_DISCOVERY_DEPTH = 6
 _MAX_DIRECTORIES_PER_ROOT = 6_000
 _GAME_DIRECTORY_FLAGS = {"--gamedir", "--game-directory", "--workdir"}
+_INSTANCE_IMAGE_NAMES = (
+    "icon.png",
+    "instance.png",
+    "profile.png",
+    "icon.jpg",
+    "instance.jpg",
+    "profile.jpg",
+)
+_INSTANCE_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".svg")
 
 
 def _normalized(path: Path) -> Path:
@@ -84,9 +93,66 @@ def _component_versions(game_dir: Path) -> tuple[str, str, str]:
     return minecraft, loader, loader_version
 
 
+def _instance_directory(game_dir: Path) -> Path:
+    if game_dir.name.casefold() in {".minecraft", "minecraft"}:
+        return game_dir.parent
+    return game_dir
+
+
+def _instance_config_value(instance_dir: Path, key: str) -> str:
+    try:
+        lines = (instance_dir / "instance.cfg").read_text(
+            encoding="utf-8-sig",
+            errors="replace",
+        ).splitlines()
+    except OSError:
+        return ""
+    wanted = key.casefold()
+    for line in lines:
+        candidate, separator, value = line.partition("=")
+        if separator and candidate.strip().casefold() == wanted:
+            return value.strip()
+    return ""
+
+
+def _first_local_image(candidates: Iterable[Path]) -> Path | None:
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return _normalized(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def _instance_icon_path(game_dir: Path) -> Path | None:
+    """Resolve a launcher-owned image without calling or modifying the launcher."""
+
+    instance_dir = _instance_directory(game_dir)
+    direct = _first_local_image(
+        Path(directory) / name
+        for directory in (instance_dir, game_dir)
+        for name in _INSTANCE_IMAGE_NAMES
+    )
+    if direct is not None:
+        return direct
+
+    icon_key = _instance_config_value(instance_dir, "iconKey")
+    instances_dir = instance_dir.parent
+    if not icon_key or instances_dir.name.casefold() not in {"instances", "profiles"}:
+        return None
+    icon_root = instances_dir.parent / "icons"
+    return _first_local_image(
+        icon_root / f"{icon_key}{suffix}" for suffix in _INSTANCE_IMAGE_SUFFIXES
+    )
+
+
 def _target_name(game_dir: Path, *, home: Path, fallback: str = "") -> str:
     if fallback:
         return fallback
+    configured_name = _instance_config_value(_instance_directory(game_dir), "name")
+    if configured_name:
+        return configured_name
     if game_dir.name.casefold() in {".minecraft", "minecraft"}:
         parent = game_dir.parent
         if _normalized(parent) == _normalized(home):
@@ -121,6 +187,7 @@ def target_from_path(
         minecraft_version=minecraft,
         loader=loader,
         loader_version=loader_version,
+        icon_path=_instance_icon_path(game_dir),
     )
 
 

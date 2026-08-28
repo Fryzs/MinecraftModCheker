@@ -16,8 +16,8 @@ qml_files =
 excluded_qml_plugins =
 wheel_pyside =
 wheel_shiboken =
-modules = Core,Gui,Widgets,Svg
-plugins = platforms,imageformats,iconengines,styles
+modules = Core,Gui,Widgets,Svg,Multimedia
+plugins = platforms,imageformats,iconengines,styles,multimedia
 
 [nuitka]
 mode = standalone
@@ -33,8 +33,8 @@ extra_args = --quiet
     --company-name=Fryzs
     --product-name=Mod Flow
     --file-description=Minecraft mod synchronization and validation
-    --file-version=0.6.1.0
-    --product-version=0.6.1
+    --file-version=0.7.0.0
+    --product-version=0.7.0
 
 [buildozer]
 mode = debug

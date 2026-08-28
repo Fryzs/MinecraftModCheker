@@ -24,6 +24,7 @@ class BannerSpec:
     action: BannerAction = BannerAction.NONE
     action_label: str = ""
     action_icon: str = ""
+    visible: bool = False
 
 
 def status_banner(
@@ -33,17 +34,17 @@ def status_banner(
     runtime_state: RuntimeState,
     sync_state: SyncState,
     sync_message: str,
-    auto_sync_enabled: bool,
 ) -> BannerSpec:
     """Resolve banner copy and tone without touching widgets."""
 
     if not target_ready:
         return BannerSpec(
             "error",
-            "folder-search",
+            "state-folder",
             "danger",
             "Теку mods не вибрано",
             "Оберіть теку Minecraft вручну або повторіть автоматичний пошук.",
+            visible=True,
         )
     if sync_state is SyncState.CHECKING:
         body = sync_message or "Порівнюємо віддалену збірку з вибраною текою mods."
@@ -51,7 +52,7 @@ def status_banner(
             body += " Встановлення залишиться заблокованим до повного виходу з Minecraft."
         return BannerSpec(
             "checking",
-            "refresh-cw",
+            "drive-syncing",
             "info",
             "Перевіряємо Google Drive",
             body,
@@ -59,24 +60,26 @@ def status_banner(
     if runtime_state is RuntimeState.RUNNING:
         return BannerSpec(
             "running",
-            "shield-alert",
+            "state-running",
             "danger",
             "Minecraft зараз запущено",
             "Оновлення можна перевірити, але встановлення стане доступним лише після повного виходу з гри.",
             BannerAction.REFRESH_RUNTIME,
             "Оновити стан",
             "refresh-cw",
+            True,
         )
     if runtime_state is RuntimeState.UNKNOWN:
         return BannerSpec(
             "unknown",
-            "triangle-alert",
+            "state-unknown",
             "warning",
             "Стан Minecraft не підтверджено",
             "Для захисту файлів встановлення заблоковано, доки стан гри не буде визначено.",
             BannerAction.REFRESH_RUNTIME,
             "Перевірити стан",
             "refresh-cw",
+            True,
         )
     if sync_state is SyncState.CURRENT:
         return BannerSpec(
@@ -114,10 +117,8 @@ def status_banner(
         "ready",
         "cloud-download",
         "info",
-        "Google Drive готовий до перевірки",
-        "Автоматична перевірка ввімкнена."
-        if auto_sync_enabled
-        else "Автоматична перевірка вимкнена.",
+        "Google Drive готовий",
+        "Запустіть перевірку, коли будете готові оновити збірку.",
     )
 
 
@@ -141,10 +142,10 @@ def build_stylesheet(theme: UiTheme) -> str:
         }}
         QFrame#appHeader {{ border: none; background: transparent; }}
         QToolButton#headerIconButton {{
-            min-width: 38px; max-width: 38px;
-            min-height: 38px; max-height: 38px;
+            min-width: 40px; max-width: 40px;
+            min-height: 40px; max-height: 40px;
             border: 1px solid transparent;
-            border-radius: 7px;
+            border-radius: 8px;
             background: transparent;
         }}
         QToolButton#headerIconButton:hover {{
@@ -153,6 +154,13 @@ def build_stylesheet(theme: UiTheme) -> str:
         }}
         QToolButton#headerIconButton:pressed {{ background: {color(theme.surface_raised)}; }}
         QToolButton#headerIconButton:disabled {{ color: {color(theme.muted)}; }}
+        QFrame#headerDivider {{
+            min-width: 1px; max-width: 1px;
+            min-height: 24px; max-height: 24px;
+            margin: 0 4px;
+            border: none;
+            background: {color(theme.border)};
+        }}
         QLabel#appTitle {{ font-size: 21px; font-weight: 750; }}
         QLabel#fieldLabel {{
             color: {color(theme.muted)};
@@ -170,23 +178,27 @@ def build_stylesheet(theme: UiTheme) -> str:
             background: {color(theme.surface)};
         }}
         QFrame#syncPrimaryPanel {{
-            border: 1px solid {color(theme.accent)};
-            border-radius: 8px;
-            background: {info_bg};
-        }}
-        QLabel#syncIconWell {{
-            border: none;
+            border: 1px solid {color(theme.border_strong)};
             border-radius: 8px;
             background: {color(theme.surface)};
         }}
+        QFrame#syncPrimaryPanel[state="current"] {{ border-color: {color(theme.border)}; }}
+        QLabel#syncIconWell {{
+            border: none;
+            border-radius: 8px;
+            background: {info_bg};
+        }}
+        QLabel#syncIconWell[state="setup"] {{ background: {warning_bg}; }}
+        QLabel#syncIconWell[state="current"] {{ background: {positive_bg}; }}
         QLabel#syncEyebrow {{ color: {color(theme.info)}; font-size: 10px; font-weight: 800; }}
         QLabel#syncBody {{ color: {color(theme.muted)}; }}
         QPushButton#syncPrimaryButton {{
             min-height: 44px;
-            padding: 0 17px;
+            padding: 0 20px;
             color: {color(theme.accent_text)};
-            border-color: {color(theme.accent)};
+            border: 1px solid {color(theme.accent)};
             background: {color(theme.accent)};
+            font-size: 12px;
             font-weight: 750;
         }}
         QPushButton#syncPrimaryButton:hover {{
@@ -194,6 +206,7 @@ def build_stylesheet(theme: UiTheme) -> str:
             background: {color(theme.accent_hover)};
         }}
         QPushButton#syncPrimaryButton:pressed {{ background: {color(theme.accent_pressed)}; }}
+        QPushButton#syncPrimaryButton:focus {{ border-color: {color(theme.accent_hover)}; }}
         QPushButton#syncPrimaryButton:disabled {{
             color: {color(theme.muted)};
             border-color: {color(theme.border)};
@@ -204,21 +217,18 @@ def build_stylesheet(theme: UiTheme) -> str:
             border-radius: 8px;
             background: {color(theme.surface_raised)};
         }}
-        QFrame#stateBanner[tone="ready"], QFrame#stateBanner[tone="checking"] {{
-            border-color: {color(theme.accent)};
-            background: {info_bg};
+        QFrame#bannerAccent {{ border: none; border-radius: 1px; background: {color(theme.info)}; }}
+        QFrame#bannerAccent[tone="current"] {{ background: {color(theme.positive)}; }}
+        QFrame#bannerAccent[tone="updates"], QFrame#bannerAccent[tone="setup"],
+        QFrame#bannerAccent[tone="unknown"] {{ background: {color(theme.warning)}; }}
+        QFrame#bannerAccent[tone="running"], QFrame#bannerAccent[tone="error"] {{
+            background: {color(theme.danger)};
         }}
-        QFrame#stateBanner[tone="current"] {{
-            border-color: {color(theme.positive)};
-            background: {positive_bg};
-        }}
-        QFrame#stateBanner[tone="updates"], QFrame#stateBanner[tone="setup"],
-        QFrame#stateBanner[tone="unknown"] {{
-            border-color: {color(theme.warning)};
-            background: {warning_bg};
-        }}
-        QFrame#stateBanner[tone="running"], QFrame#stateBanner[tone="error"] {{
-            border-color: {color(theme.danger)};
+        QFrame#bannerIconWell {{ border: none; border-radius: 7px; background: {info_bg}; }}
+        QFrame#bannerIconWell[tone="current"] {{ background: {positive_bg}; }}
+        QFrame#bannerIconWell[tone="updates"], QFrame#bannerIconWell[tone="setup"],
+        QFrame#bannerIconWell[tone="unknown"] {{ background: {warning_bg}; }}
+        QFrame#bannerIconWell[tone="running"], QFrame#bannerIconWell[tone="error"] {{
             background: {danger_bg};
         }}
         QLabel#bannerTitle {{ color: {color(theme.text)}; font-size: 13px; font-weight: 750; }}
@@ -245,9 +255,10 @@ def build_stylesheet(theme: UiTheme) -> str:
         QLabel#pageTitle {{ font-size: 23px; font-weight: 750; }}
         QLabel#sectionTitle {{ font-size: 19px; font-weight: 750; }}
         QLabel#secondaryLabel {{ color: {color(theme.muted)}; }}
+        QLabel#progressSpeed {{ color: {color(theme.info)}; font-weight: 700; }}
         QLabel#targetMetaBadge, QLabel#targetSourceBadge {{
-            min-height: 23px;
-            padding: 1px 8px;
+            min-height: 24px;
+            padding: 0 8px;
             border: none;
             border-radius: 6px;
             color: {color(theme.muted)};
@@ -258,8 +269,8 @@ def build_stylesheet(theme: UiTheme) -> str:
         QLabel#targetSourceBadge {{ color: {color(theme.info)}; background: {info_bg}; }}
         QLabel#neutralBadge, QLabel#positiveBadge, QLabel#warningBadge, QLabel#dangerBadge {{
             min-height: 24px;
-            padding: 1px 9px;
-            border-radius: 7px;
+            padding: 0 8px;
+            border-radius: 8px;
             font-size: 10px;
             font-weight: 700;
         }}
@@ -268,10 +279,10 @@ def build_stylesheet(theme: UiTheme) -> str:
         QLabel#warningBadge {{ color: {color(theme.warning)}; background: {warning_bg}; }}
         QLabel#dangerBadge {{ color: {color(theme.danger)}; background: {danger_bg}; }}
         QPushButton {{
-            min-height: 34px;
+            min-height: 36px;
             padding: 0 12px;
             border: 1px solid {color(theme.border)};
-            border-radius: 7px;
+            border-radius: 8px;
             background: {color(theme.surface_raised)};
             font-weight: 600;
         }}
@@ -301,26 +312,44 @@ def build_stylesheet(theme: UiTheme) -> str:
             border-color: {color(theme.border)};
             background: {color(theme.surface_raised)};
         }}
-        QPushButton#iconButton {{ min-width: 34px; max-width: 34px; padding: 0; }}
-        QCheckBox {{ color: {color(theme.text)}; spacing: 8px; }}
-        QComboBox#targetCombo {{
-            min-height: 36px;
-            padding: 0 10px;
-            border: 1px solid {color(theme.border_strong)};
-            border-radius: 7px;
-            background: {color(theme.surface_raised)};
-            font-weight: 650;
+        QPushButton#iconButton {{ min-width: 36px; max-width: 36px; padding: 0; }}
+        QPushButton#cancelButton {{
+            min-width: 124px;
+            color: {color(theme.danger)};
+            border-color: {color(theme.danger)};
+            background: {danger_bg};
+            font-weight: 700;
         }}
-        QComboBox#targetCombo:hover {{ border-color: {color(theme.accent)}; }}
-        QComboBox#targetCombo::drop-down {{ width: 28px; border: none; }}
+        QPushButton#cancelButton:hover {{ background: {color(theme.tint(theme.danger, 0.22))}; }}
+        QComboBox#targetCombo {{
+            min-height: 48px;
+            padding: 0;
+            border: none;
+            background: transparent;
+        }}
+        QComboBox#targetCombo::drop-down {{ width: 0; border: none; }}
+        QComboBox#targetCombo::down-arrow {{ image: none; width: 0; height: 0; }}
+        QPushButton#targetBrowseButton {{ min-height: 48px; }}
         QComboBox QAbstractItemView {{
-            padding: 5px;
+            padding: 4px;
             border: 1px solid {color(theme.border_strong)};
-            border-radius: 7px;
+            border-radius: 8px;
             background: {color(theme.surface)};
-            selection-background-color: {color(theme.accent)};
-            selection-color: {color(theme.accent_text)};
+            selection-background-color: {info_bg};
+            selection-color: {color(theme.text)};
             outline: none;
+        }}
+        QComboBox QAbstractItemView::item {{
+            border: 1px solid transparent;
+            border-radius: 8px;
+        }}
+        QComboBox QAbstractItemView::item:hover {{
+            border-color: {color(theme.border)};
+            background: {color(theme.surface_hover)};
+        }}
+        QComboBox QAbstractItemView::item:selected {{
+            border-color: {color(theme.accent)};
+            background: {info_bg};
         }}
         QProgressBar {{
             min-height: 8px;
@@ -339,7 +368,7 @@ def build_stylesheet(theme: UiTheme) -> str:
         }}
         QTreeWidget#resultTree::item {{
             border-bottom: 1px solid {color(theme.border)};
-            padding: 2px 4px;
+            padding: 4px;
         }}
         QTreeWidget#resultTree::item:hover {{ background: {color(theme.surface_hover)}; }}
         QTreeWidget#resultTree::item:selected {{
@@ -347,7 +376,7 @@ def build_stylesheet(theme: UiTheme) -> str:
             background: {info_bg};
         }}
         QHeaderView::section {{
-            min-height: 34px;
+            min-height: 36px;
             padding: 0 8px;
             border: none;
             border-bottom: 1px solid {color(theme.border_strong)};
@@ -371,9 +400,9 @@ def build_stylesheet(theme: UiTheme) -> str:
         }}
         QStatusBar::item {{ border: none; }}
         QToolTip {{
-            padding: 5px 7px;
+            padding: 8px;
             border: 1px solid {color(theme.border_strong)};
-            border-radius: 5px;
+            border-radius: 8px;
             background: {color(theme.surface)};
             color: {color(theme.text)};
         }}

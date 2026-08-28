@@ -5,8 +5,10 @@ import json
 import re
 import shutil
 import subprocess
+import time
 import tomllib
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
@@ -19,12 +21,15 @@ from .models import (
     ScanCheck,
     ScanResult,
 )
+from .tasks import CancellationToken
 
 
 MAX_ARCHIVE_ENTRIES = 200_000
 MAX_UNCOMPRESSED_SIZE = 4 * 1024 * 1024 * 1024
 MAX_STATIC_BYTES = 256 * 1024 * 1024
 MAX_MEMBER_STATIC_BYTES = 8 * 1024 * 1024
+MAX_PARALLEL_SCANS = 8
+SCAN_CHUNK_SIZE = 1024 * 1024
 
 _NATIVE_OR_SCRIPT_SUFFIXES = {
     ".exe",
@@ -61,10 +66,12 @@ class InstalledMod:
     metadata: ModMetadata
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, cancellation: CancellationToken | None = None) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            if cancellation is not None:
+                cancellation.raise_if_cancelled()
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -297,31 +304,59 @@ def minecraft_range_matches(declared: str, actual: str) -> bool | None:
     return comparison == 0 if comparison is not None else None
 
 
-def _scan_behavior(archive: zipfile.ZipFile) -> tuple[set[str], list[str], bool]:
+def _scan_behavior(
+    archive: zipfile.ZipFile,
+    cancellation: CancellationToken | None = None,
+) -> tuple[set[str], list[str], bool, str | None]:
     categories: set[str] = set()
     native_or_script: list[str] = []
     known_indicator = False
     scanned = 0
+    all_markers = [
+        *list(_KNOWN_INDICATORS),
+        *(marker for markers in _BEHAVIOR_MARKERS.values() for marker in markers),
+    ]
+    overlap = max(map(len, all_markers), default=1) - 1
 
     for info in archive.infolist():
+        if cancellation is not None:
+            cancellation.raise_if_cancelled()
         suffix = PurePosixPath(info.filename).suffix.casefold()
         if suffix in _NATIVE_OR_SCRIPT_SUFFIXES:
             native_or_script.append(info.filename)
-        if info.is_dir() or info.file_size > MAX_MEMBER_STATIC_BYTES:
+        if info.is_dir():
             continue
-        if scanned + info.file_size > MAX_STATIC_BYTES:
-            break
+        inspect_content = (
+            info.file_size <= MAX_MEMBER_STATIC_BYTES
+            and scanned + info.file_size <= MAX_STATIC_BYTES
+        )
+        found_markers = {
+            category: set() for category in _BEHAVIOR_MARKERS
+        }
+        tail = b""
         try:
-            content = archive.read(info)
+            with archive.open(info) as member:
+                while chunk := member.read(SCAN_CHUNK_SIZE):
+                    if cancellation is not None:
+                        cancellation.raise_if_cancelled()
+                    if not inspect_content:
+                        continue
+                    content = tail + chunk
+                    if any(indicator in content for indicator in _KNOWN_INDICATORS):
+                        known_indicator = True
+                    for category, markers in _BEHAVIOR_MARKERS.items():
+                        found_markers[category].update(
+                            marker for marker in markers if marker in content
+                        )
+                    tail = content[-overlap:] if overlap else b""
         except (OSError, RuntimeError, zipfile.BadZipFile):
-            continue
-        scanned += len(content)
-        if any(indicator in content for indicator in _KNOWN_INDICATORS):
-            known_indicator = True
-        for category, markers in _BEHAVIOR_MARKERS.items():
-            if all(marker in content for marker in markers):
-                categories.add(category)
-    return categories, native_or_script, known_indicator
+            return categories, native_or_script, known_indicator, info.filename
+        if inspect_content:
+            scanned += info.file_size
+            for category, markers in _BEHAVIOR_MARKERS.items():
+                if all(marker in found_markers[category] for marker in markers):
+                    categories.add(category)
+    return categories, native_or_script, known_indicator, None
 
 
 def _compatibility_checks(metadata: ModMetadata, target: ModTarget) -> list[ScanCheck]:
@@ -383,7 +418,10 @@ def scan_jar(
     target: ModTarget,
     *,
     source_kind: str = "candidate",
+    cancellation: CancellationToken | None = None,
 ) -> ScanResult:
+    if cancellation is not None:
+        cancellation.raise_if_cancelled()
     path = path.expanduser().resolve(strict=False)
     result = ScanResult(path=path, source_kind=source_kind)
     try:
@@ -403,7 +441,7 @@ def scan_jar(
         return result
 
     try:
-        result.sha256 = sha256_file(path)
+        result.sha256 = sha256_file(path, cancellation)
     except OSError as error:
         result.add_check("hash", CheckSeverity.BLOCKED, "Не вдалося обчислити SHA-256", str(error))
         return result
@@ -449,7 +487,10 @@ def scan_jar(
                 )
                 return result
 
-            broken_member = archive.testzip()
+            categories, native_or_script, known_indicator, broken_member = _scan_behavior(
+                archive,
+                cancellation,
+            )
             if broken_member:
                 result.add_check(
                     "archive-crc",
@@ -468,7 +509,6 @@ def scan_jar(
                     "Перевірте походження та призначення файлу вручну.",
                 )
 
-            categories, native_or_script, known_indicator = _scan_behavior(archive)
             if known_indicator:
                 result.add_check(
                     "known-indicator",
@@ -506,22 +546,43 @@ def scan_jar(
     return result
 
 
-def build_installed_inventory(target: ModTarget) -> list[InstalledMod]:
-    inventory: list[InstalledMod] = []
+def build_installed_inventory(
+    target: ModTarget,
+    cancellation: CancellationToken | None = None,
+) -> list[InstalledMod]:
     try:
         paths = sorted(target.mods_dir.glob("*.jar"), key=lambda path: path.name.casefold())
     except OSError:
-        return inventory
-    for path in paths:
+        return []
+
+    def inspect(path: Path) -> InstalledMod:
+        if cancellation is not None:
+            cancellation.raise_if_cancelled()
         try:
-            digest = sha256_file(path)
+            digest = sha256_file(path, cancellation)
             with zipfile.ZipFile(path) as archive:
                 metadata = read_mod_metadata(archive)
         except (OSError, RuntimeError, zipfile.BadZipFile):
             metadata = ModMetadata()
             digest = ""
-        inventory.append(InstalledMod(path=path, sha256=digest, metadata=metadata))
-    return inventory
+        return InstalledMod(path=path, sha256=digest, metadata=metadata)
+
+    if not paths:
+        return []
+    workers = min(MAX_PARALLEL_SCANS, len(paths))
+    ordered: list[InstalledMod | None] = [None] * len(paths)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="modflow-inventory") as pool:
+        futures = {pool.submit(inspect, path): index for index, path in enumerate(paths)}
+        try:
+            for future in as_completed(futures):
+                if cancellation is not None:
+                    cancellation.raise_if_cancelled()
+                ordered[futures[future]] = future.result()
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+    return [item for item in ordered if item is not None]
 
 
 def _attach_conflicts(results: list[ScanResult], inventory: list[InstalledMod]) -> None:
@@ -593,7 +654,10 @@ def _clamav_version() -> str:
         return ""
 
 
-def _attach_clamav(results: list[ScanResult]) -> None:
+def _attach_clamav(
+    results: list[ScanResult],
+    cancellation: CancellationToken | None = None,
+) -> None:
     eligible = [result for result in results if result.path.is_file() and result.sha256]
     if not eligible:
         return
@@ -608,14 +672,37 @@ def _attach_clamav(results: list[ScanResult]) -> None:
         return
 
     command = ["clamscan", "--no-summary", "--infected", *map(str, (r.path for r in eligible))]
+    timeout = max(180, len(eligible) * 10)
+    process: subprocess.Popen[str] | None = None
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             command,
-            check=False,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=max(180, len(eligible) * 10),
         )
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                stdout, stderr = process.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if cancellation is not None and cancellation.cancelled:
+                    process.terminate()
+                    try:
+                        process.communicate(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                    cancellation.raise_if_cancelled()
+                if time.monotonic() >= deadline:
+                    process.terminate()
+                    try:
+                        process.communicate(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                    raise subprocess.TimeoutExpired(command, timeout)
     except (OSError, subprocess.TimeoutExpired) as error:
         for result in eligible:
             result.add_check(
@@ -627,14 +714,14 @@ def _attach_clamav(results: list[ScanResult]) -> None:
         return
 
     infected: set[Path] = set()
-    for line in completed.stdout.splitlines():
+    for line in stdout.splitlines():
         if not line.endswith(" FOUND") or ": " not in line:
             continue
         infected.add(Path(line.rsplit(": ", 1)[0]).resolve(strict=False))
 
     version = _clamav_version()
-    if completed.returncode not in {0, 1}:
-        detail = completed.stderr.strip() or completed.stdout.strip() or f"Код {completed.returncode}"
+    if process.returncode not in {0, 1}:
+        detail = stderr.strip() or stdout.strip() or f"Код {process.returncode}"
         for result in eligible:
             result.add_check(
                 "clamav-error",
@@ -669,21 +756,48 @@ def scan_many(
     compare_installed: bool = True,
     source_kind: str = "candidate",
     progress: Callable[[OperationProgress], None] | None = None,
+    cancellation: CancellationToken | None = None,
 ) -> list[ScanResult]:
+    cancellation = cancellation or CancellationToken()
+    cancellation.raise_if_cancelled()
     unique_paths = list(dict.fromkeys(Path(path) for path in paths))
-    results: list[ScanResult] = []
-    for index, path in enumerate(unique_paths, start=1):
-        results.append(scan_jar(path, target, source_kind=source_kind))
-        if progress:
-            progress(OperationProgress("scan", index, len(unique_paths), path.name))
+    ordered: list[ScanResult | None] = [None] * len(unique_paths)
+    if unique_paths:
+        workers = min(MAX_PARALLEL_SCANS, len(unique_paths))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="modflow-scan") as pool:
+            futures = {
+                pool.submit(
+                    scan_jar,
+                    path,
+                    target,
+                    source_kind=source_kind,
+                    cancellation=cancellation,
+                ): (index, path)
+                for index, path in enumerate(unique_paths)
+            }
+            try:
+                for completed, future in enumerate(as_completed(futures), start=1):
+                    cancellation.raise_if_cancelled()
+                    index, path = futures[future]
+                    ordered[index] = future.result()
+                    if progress:
+                        progress(OperationProgress("scan", completed, len(unique_paths), path.name))
+            except BaseException:
+                cancellation.cancel()
+                for future in futures:
+                    future.cancel()
+                raise
+    results = [result for result in ordered if result is not None]
     if compare_installed:
+        cancellation.raise_if_cancelled()
         if progress:
             progress(OperationProgress("inventory", current_name=target.name))
-        _attach_conflicts(results, build_installed_inventory(target))
+        _attach_conflicts(results, build_installed_inventory(target, cancellation))
     if run_clamav:
+        cancellation.raise_if_cancelled()
         if progress:
             progress(OperationProgress("antivirus", current_name="ClamAV"))
-        _attach_clamav(results)
+        _attach_clamav(results, cancellation)
         if progress:
             progress(OperationProgress("antivirus", 1, 1, "ClamAV"))
     return results

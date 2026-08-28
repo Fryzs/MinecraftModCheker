@@ -19,12 +19,14 @@ class AppPreferencesTests(unittest.TestCase):
             preferences = AppPreferences(settings)
             mods_dir = Path(directory) / "Minecraft" / "mods"
 
-            self.assertTrue(preferences.auto_sync_on_startup)
-            preferences.auto_sync_on_startup = False
-            self.assertFalse(preferences.auto_sync_on_startup)
             self.assertTrue(preferences.remember_mod_folder(mods_dir))
             self.assertFalse(preferences.remember_mod_folder(mods_dir))
             self.assertEqual(preferences.manual_mod_folders(), [str(mods_dir)])
+            self.assertTrue(preferences.sound_enabled())
+
+            preferences.set_sound_enabled(False)
+
+            self.assertFalse(preferences.sound_enabled())
 
 
 if __name__ == "__main__":

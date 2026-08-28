@@ -5,6 +5,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from modflow.cli import _SEVERITY_LABELS, _STATUS_LABELS, _parser
 from modflow.models import CheckSeverity, ScanStatus
@@ -37,6 +38,12 @@ class UkrainianLocalizationTests(unittest.TestCase):
         self.assertIn("використання:", help_text)
         self.assertIn("параметри:", help_text)
         self.assertNotIn("show this help", help_text)
+
+    def test_windows_cli_does_not_expose_clamav_option(self) -> None:
+        with patch("modflow.cli.os.name", "nt"):
+            help_text = _parser().format_help()
+
+        self.assertNotIn("--no-clamav", help_text)
 
     def test_module_help_uses_cli_without_a_display(self) -> None:
         process = subprocess.run(

@@ -24,6 +24,8 @@ class WindowsPackagingTests(unittest.TestCase):
         self.assertEqual(self.config["app"]["input_file"], "modflow_app.py")
         self.assertEqual(self.config["app"]["icon"], "data/windows/mod-flow.ico")
         self.assertEqual(self.config["nuitka"]["mode"], "standalone")
+        self.assertIn("Multimedia", self.config["qt"]["modules"])
+        self.assertIn("multimedia", self.config["qt"]["plugins"])
 
         extra_args = self.config["nuitka"]["extra_args"]
         self.assertIn("--windows-console-mode=attach", extra_args)
@@ -64,7 +66,13 @@ class WindowsPackagingTests(unittest.TestCase):
         self.assertIn("actions/upload-artifact@v4", workflow)
         self.assertIn("ModFlow-*-Windows-x64.zip.sha256", workflow)
         self.assertIn('Invoke-Checked $deploy -c pysidedeploy.spec -f', script)
+        self.assertIn('if ($cliHelp -match "--no-clamav")', script)
+        self.assertIn('-Filter "service-account.json"', script)
         self.assertIn('"Code signing: unsigned"', script)
+        self.assertIn('"previews\\instance-generic.png"', script)
+        self.assertIn('"icons\\chevron-down.svg"', script)
+        self.assertIn('"sounds\\success.wav"', script)
+        self.assertIn('Directory.Name -eq "multimedia"', script)
 
 
 if __name__ == "__main__":

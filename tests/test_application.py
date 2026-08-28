@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,12 @@ from modflow import APP_ID, APP_NAME  # noqa: E402
 from modflow.application import ModFlowWindow, configure_application  # noqa: E402
 from modflow.models import RuntimeState  # noqa: E402
 from modflow.targets import target_from_path  # noqa: E402
+from modflow.ui import (  # noqa: E402
+    GRID,
+    InstanceComboBox,
+    InstancePreviewDelegate,
+    TARGET_SUBTITLE_ROLE,
+)
 
 
 class QtApplicationTests(unittest.TestCase):
@@ -52,26 +59,82 @@ class QtApplicationTests(unittest.TestCase):
 
                 self.assertTrue(window.isVisible())
                 self.assertEqual(window.current_target, target)
+                self.assertIsInstance(window.target_combo, InstanceComboBox)
                 self.assertEqual(window.target_combo.currentText(), "Test Minecraft")
                 self.assertEqual(window.target_combo.toolTip(), str(target.mods_dir))
+                self.assertFalse(window.target_combo.itemIcon(0).isNull())
+                self.assertIsInstance(window.target_combo.itemDelegate(), InstancePreviewDelegate)
+                self.assertFalse(window.icons.icon("chevron-down").isNull())
+                self.assertEqual(window.target_combo.iconSize().width(), GRID * 10)
+                self.assertEqual(window.header_add_button.iconSize().width(), GRID * 6)
+                self.assertIn(
+                    "Minecraft не визначено",
+                    window.target_combo.itemData(0, TARGET_SUBTITLE_ROLE),
+                )
                 self.assertEqual(window.mods_count_badge.text(), "0 JAR")
                 self.assertFalse(hasattr(window, "target_path_label"))
                 self.assertEqual(window.view_state, "idle")
                 self.assertTrue(window.add_action.isEnabled())
                 self.assertFalse(window.add_action.icon().isNull())
+                self.assertIs(window.header_add_button.defaultAction(), window.add_action)
+                self.assertIs(window.header_audit_button.defaultAction(), window.audit_action)
+                self.assertFalse(hasattr(window, "idle_add_button"))
+                self.assertFalse(hasattr(window, "idle_audit_button"))
+                self.assertTrue(window.idle_drive_button.icon().isNull())
+                self.assertLess(
+                    window.target_label.geometry().bottom(),
+                    window.target_combo.geometry().top(),
+                )
                 self.assertFalse(window.windowIcon().isNull())
                 self.assertIsNotNone(window.result_tree.itemDelegateForColumn(1))
                 self.assertIn("QPushButton#syncPrimaryButton", window.styleSheet())
-                self.assertTrue(window.runtime_banner.isVisible())
+                self.assertFalse(window.runtime_banner.isVisible())
                 self.assertEqual(window.runtime_title_label.text(), "Підключіть Google Drive")
                 self.assertFalse(window.runtime_refresh_button.isVisible())
-                self.assertEqual(window.idle_drive_button.text(), "Підключити Google Drive")
+                self.assertEqual(window.sync_title.text(), "Підключити Google Drive")
+                self.assertEqual(window.idle_drive_button.text(), "Підключити Drive")
                 self.assertGreaterEqual(window._font_id, 0)
+
+                grid_layouts = (
+                    window.centralWidget().layout(),
+                    window.app_header.layout(),
+                    window.context_panel.layout(),
+                    window.runtime_banner.layout(),
+                    window.sync_panel.layout(),
+                )
+                for checked_layout in grid_layouts:
+                    margins = checked_layout.contentsMargins()
+                    values = (
+                        margins.left(),
+                        margins.top(),
+                        margins.right(),
+                        margins.bottom(),
+                    )
+                    if checked_layout.spacing() >= 0:
+                        values += (checked_layout.spacing(),)
+                    else:
+                        values += (
+                            checked_layout.horizontalSpacing(),
+                            checked_layout.verticalSpacing(),
+                        )
+                    self.assertTrue(all(value % GRID == 0 for value in values), values)
+                self.assertEqual(window.runtime_accent.width(), GRID)
+                self.assertEqual(window.brand_label.width(), GRID * 12)
+                stable_dimensions = (
+                    int(value)
+                    for value in re.findall(
+                        r"(?:min|max)-(?:height|width):\s*(\d+)px",
+                        window.styleSheet(),
+                    )
+                )
+                self.assertTrue(
+                    all(value == 1 or value % GRID == 0 for value in stable_dimensions)
+                )
 
                 window.close()
                 self.app.processEvents()
 
-    def test_startup_sync_runs_only_after_explicitly_enabled_setup(self) -> None:
+    def test_startup_never_starts_drive_sync(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory) / "Minecraft"
             (game / "mods").mkdir(parents=True)
@@ -79,32 +142,19 @@ class QtApplicationTests(unittest.TestCase):
 
             with (
                 patch("modflow.application.discover_mod_targets", return_value=[target]),
-                patch("modflow.application.has_credentials_hint", return_value=False),
+                patch("modflow.application.has_credentials_hint", return_value=True),
                 patch(
                     "modflow.application.target_runtime_state",
                     return_value=RuntimeState.STOPPED,
                 ),
+                patch.object(ModFlowWindow, "_start_drive_sync") as start_sync,
             ):
                 window = ModFlowWindow()
-
-            window.auto_sync_checkbox.blockSignals(True)
-            window.auto_sync_checkbox.setChecked(True)
-            window.auto_sync_checkbox.blockSignals(False)
-            with (
-                patch("modflow.application.has_credentials_hint", return_value=True),
-                patch.object(window, "_start_drive_sync") as start_sync,
-            ):
-                window._auto_sync_on_startup()
-
-            start_sync.assert_called_once_with()
-
-            with (
-                patch("modflow.application.has_credentials_hint", return_value=False),
-                patch.object(window, "_start_drive_sync") as start_sync,
-            ):
-                window._auto_sync_on_startup()
+                self.app.processEvents()
 
             start_sync.assert_not_called()
+            self.assertFalse(hasattr(window, "auto_sync_checkbox"))
+            self.assertEqual(window.idle_drive_button.text(), "Перевірити оновлення")
             window.close()
             self.app.processEvents()
 

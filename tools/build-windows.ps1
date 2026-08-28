@@ -68,9 +68,13 @@ try {
         throw "pyside6-deploy completed without producing ModFlow.exe."
     }
 
-    $cliSmoke = Start-Process -FilePath $exe.FullName -ArgumentList "--help" -Wait -PassThru
-    if ($cliSmoke.ExitCode -ne 0) {
-        throw "Packaged CLI smoke test failed with exit code $($cliSmoke.ExitCode)."
+    $cliHelp = & $exe.FullName --help 2>&1 | Out-String
+    $cliExitCode = $LASTEXITCODE
+    if ($cliExitCode -ne 0) {
+        throw "Packaged CLI smoke test failed with exit code $cliExitCode."
+    }
+    if ($cliHelp -match "--no-clamav") {
+        throw "The Windows CLI must not expose the ClamAV option."
     }
 
     $previousPlatform = $env:QT_QPA_PLATFORM
@@ -91,6 +95,14 @@ try {
     $assetRoot = Join-Path $exe.Directory.FullName "modflow\assets"
     $requiredAssets = @(
         (Join-Path $assetRoot "icons\mod-flow.svg"),
+        (Join-Path $assetRoot "icons\drive-ready.svg"),
+        (Join-Path $assetRoot "icons\state-done.svg"),
+        (Join-Path $assetRoot "icons\chevron-down.svg"),
+        (Join-Path $assetRoot "previews\instance-generic.png"),
+        (Join-Path $assetRoot "sounds\start.wav"),
+        (Join-Path $assetRoot "sounds\success.wav"),
+        (Join-Path $assetRoot "sounds\cancel.wav"),
+        (Join-Path $assetRoot "sounds\error.wav"),
         (Join-Path $assetRoot "fonts\Geist-Variable.ttf"),
         (Join-Path $assetRoot "icons\LICENSE.lucide.txt"),
         (Join-Path $assetRoot "fonts\LICENSE.geist.txt")
@@ -99,6 +111,19 @@ try {
         if (-not (Test-Path $asset)) {
             throw "Required packaged resource is missing: $asset"
         }
+    }
+
+    $multimediaPlugin = Get-ChildItem -Path $exe.Directory.FullName -File -Recurse |
+        Where-Object { $_.Directory.Name -eq "multimedia" -and $_.Extension -eq ".dll" } |
+        Select-Object -First 1
+    if (-not $multimediaPlugin) {
+        throw "The packaged Qt Multimedia backend is missing."
+    }
+
+    $packagedKey = Get-ChildItem -Path $exe.Directory.FullName -Filter "service-account.json" -Recurse |
+        Select-Object -First 1
+    if ($packagedKey) {
+        throw "Refusing to package an unencrypted Google Service Account: $($packagedKey.FullName)"
     }
 
     $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"

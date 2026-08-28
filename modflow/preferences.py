@@ -13,14 +13,6 @@ class AppPreferences:
     def __init__(self, settings: QSettings | None = None) -> None:
         self._settings = settings or QSettings(ORGANIZATION_NAME, SETTINGS_NAME)
 
-    @property
-    def auto_sync_on_startup(self) -> bool:
-        return self._settings.value("autoSyncOnStartup", True, type=bool)
-
-    @auto_sync_on_startup.setter
-    def auto_sync_on_startup(self, enabled: bool) -> None:
-        self._settings.setValue("autoSyncOnStartup", enabled)
-
     def manual_mod_folders(self) -> list[str]:
         value = self._settings.value("manualModFolders", [])
         if isinstance(value, str):
@@ -35,3 +27,12 @@ class AppPreferences:
         folders.append(normalized)
         self._settings.setValue("manualModFolders", folders)
         return True
+
+    def sound_enabled(self) -> bool:
+        value = self._settings.value("soundEnabled", True)
+        if isinstance(value, str):
+            return value.casefold() not in {"0", "false", "no", "off"}
+        return bool(value)
+
+    def set_sound_enabled(self, enabled: bool) -> None:
+        self._settings.setValue("soundEnabled", bool(enabled))

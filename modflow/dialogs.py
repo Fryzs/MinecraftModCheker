@@ -41,8 +41,8 @@ def show_scan_result_details(
     dialog.setObjectName("detailsDialog")
     dialog.resize(760, 520)
     layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(20, 18, 20, 16)
-    layout.setSpacing(14)
+    layout.setContentsMargins(20, 20, 20, 16)
+    layout.setSpacing(16)
 
     header = QHBoxLayout()
     icon_name, icon_color = {
@@ -54,7 +54,7 @@ def show_scan_result_details(
     icon_label.setPixmap(icons.pixmap(icon_name, 34, icon_color))
     header.addWidget(icon_label)
     heading = QVBoxLayout()
-    heading.setSpacing(1)
+    heading.setSpacing(4)
     title = QLabel(result.display_name)
     title.setObjectName("sectionTitle")
     heading.addWidget(title)
@@ -83,7 +83,7 @@ def show_scan_result_details(
     metadata = QFrame()
     metadata.setObjectName("contextPanel")
     metadata_layout = QGridLayout(metadata)
-    metadata_layout.setContentsMargins(14, 12, 14, 12)
+    metadata_layout.setContentsMargins(16, 12, 16, 12)
     metadata_layout.setHorizontalSpacing(18)
     metadata_layout.setVerticalSpacing(7)
     values = [

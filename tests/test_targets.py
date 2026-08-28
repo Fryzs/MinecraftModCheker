@@ -46,6 +46,37 @@ class TargetDiscoveryTests(unittest.TestCase):
             self.assertEqual([target.mods_dir for target in targets], [mods.resolve()])
             self.assertEqual(targets[0].name, "New Dawn")
 
+    def test_discovers_multiple_windows_prism_instances_and_their_local_icon(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "User"
+            appdata = home / "AppData/Roaming"
+            prism = appdata / "PrismLauncher"
+            alpha = prism / "instances/Alpha/.minecraft/mods"
+            beta = prism / "instances/Beta/.minecraft/mods"
+            alpha.mkdir(parents=True)
+            beta.mkdir(parents=True)
+            icon = prism / "icons/alpha-preview.png"
+            icon.parent.mkdir(parents=True)
+            icon.write_bytes(b"local preview")
+            (alpha.parents[1] / "instance.cfg").write_text(
+                "[General]\nname=Alpha Profile\niconKey=alpha-preview\n",
+                encoding="utf-8",
+            )
+            (beta.parents[1] / "instance.cfg").write_text(
+                "[General]\nname=Beta Profile\n",
+                encoding="utf-8",
+            )
+
+            targets = discover_mod_targets(
+                system="Windows",
+                home=home,
+                environ={"APPDATA": str(appdata)},
+            )
+
+            self.assertEqual([target.name for target in targets], ["Alpha Profile", "Beta Profile"])
+            self.assertEqual(targets[0].icon_path, icon.resolve())
+            self.assertIsNone(targets[1].icon_path)
+
     def test_manual_folder_wins_over_automatic_duplicate(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

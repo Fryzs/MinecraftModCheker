@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -78,7 +79,8 @@ def _parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="точна тека mods або корінь гри; без параметра використовується автопошук",
     )
-    parser.add_argument("--no-clamav", action="store_true", help="не запускати ClamAV")
+    if os.name != "nt":
+        parser.add_argument("--no-clamav", action="store_true", help="не запускати ClamAV")
     parser.add_argument("--json", action="store_true", help="вивести JSON")
     parser.add_argument(
         "--install",
@@ -152,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     results = scan_many(
         paths,
         target,
-        run_clamav=not args.no_clamav,
+        run_clamav=os.name != "nt" and not getattr(args, "no_clamav", False),
         compare_installed=compare_installed,
         source_kind=source_kind,
     )

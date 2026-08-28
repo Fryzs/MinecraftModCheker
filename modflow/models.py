@@ -93,6 +93,7 @@ class ModTarget:
     minecraft_version: str = "unknown"
     loader: str = "unknown"
     loader_version: str = "unknown"
+    icon_path: Path | None = None
 
     @property
     def valid(self) -> bool:
@@ -108,6 +109,7 @@ class ModTarget:
             "minecraft_version": self.minecraft_version,
             "loader": self.loader,
             "loader_version": self.loader_version,
+            "icon_path": str(self.icon_path) if self.icon_path is not None else "",
             "valid": self.valid,
         }
 
