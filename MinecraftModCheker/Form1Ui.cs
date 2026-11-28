@@ -4,7 +4,7 @@ namespace MinecraftModCheker;
 partial class Form1
 {
     private Label folderLabel = null!, activityTitleLabel = null!, statusCaptionLabel = null!, statusLabel = null!;
-    private TextBox manifestUrlTextBox = null!, clientFolderTextBox = null!, logTextBox = null!;
+    private TextBox clientFolderTextBox = null!, logTextBox = null!;
     private Button browseButton = null!, syncButton = null!;
     private CheckBox removeExtraFilesCheckBox = null!;
     private ProgressBar progressBar = null!;
@@ -39,7 +39,7 @@ partial class Form1
         progressBar = new ProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 7) };
         logTextBox = new TextBox { Dock = DockStyle.Fill, BackColor = Color.FromArgb(15, 23, 42), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Cascadia Mono", 9F), ForeColor = Color.FromArgb(148, 163, 184), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
         activity.Controls.Add(activityTitleLabel, 0, 0); activity.Controls.Add(statusPanel, 0, 1); activity.Controls.Add(progressBar, 0, 2); activity.Controls.Add(logTextBox, 0, 3); activityCard.Controls.Add(activity);
-        manifestUrlTextBox = new TextBox { Visible = false }; content.Controls.Add(modsCard, 0, 0); content.Controls.Add(activityCard, 0, 1); content.Controls.Add(manifestUrlTextBox, 0, 1);
+        content.Controls.Add(modsCard, 0, 0); content.Controls.Add(activityCard, 0, 1);
         Controls.Add(content); Controls.Add(header); ResumeLayout(false);
     }
     private static Panel Card() => new() { BackColor = Color.FromArgb(30, 41, 59), Dock = DockStyle.Fill };
